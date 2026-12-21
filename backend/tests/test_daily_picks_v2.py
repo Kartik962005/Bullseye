@@ -225,6 +225,30 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 3, publish))
         self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": float("nan")}), 1, publish))
         self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 1, {"sell": {"cut": 0.46, "confirmed": True}}))
+        # A plan tested before targets has none.
+        self.assertNotIn("target_price", plan)
+        self.assertEqual(plan["exit"], "close")
+
+    def test_a_tested_target_is_priced_like_the_stop(self):
+        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": {"stop_vol": 1.5, "target_vol": 1.5, "skip_gap": 0.01}}}
+        forecast = {"direction": "SELL", "reference_close": 335.0}
+        plan = dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 1, publish)
+        self.assertAlmostEqual(plan["target_pct"], 0.03)
+        self.assertAlmostEqual(plan["target_price"], 324.95)  # 3% below the close
+        self.assertEqual(plan["exit"], "target or close")
+
+    def test_a_planned_sell_stores_its_target_and_reward_to_risk(self):
+        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": {"stop_vol": 1.5, "target_vol": 1.5, "skip_gap": 0.01}}}
+        artifact = {"calibration": None, "publish": publish}
+        row = pd.Series({"ticker": "TATAPOWER.NS", "sector": "Power", "close": 335.0, "p_beat": 0.4, "rank_score": 0.4,
+                         "q10": -0.026, "q50": -0.002, "q90": 0.023, "vol20": 0.02, "direction": "SELL",
+                         "ret20": -0.05, "rel_strength": -4.0, "dist_52w_high": -0.2, "rsi": 0.4, "close_to_sma200": -0.03, "vol_ratio": 1.0})
+        with mock.patch.object(dts, "_NEWS_ENABLED", False):
+            signal = dts._forecast_signal_row(row, 1, artifact, "run", 1, "forecast-v3.1-h1", __import__("datetime").date(2026, 12, 22),
+                                              "2026-12-23", "NSE")
+        self.assertAlmostEqual(signal["target_price"], 324.95)
+        self.assertAlmostEqual(signal["stop_loss"], 345.05)
+        self.assertAlmostEqual(signal["risk_reward"], 1.0)
 
     def test_order_prices_are_whole_ticks(self):
         from app.services.daily_signal_engine.email_generation import _order_price
@@ -250,6 +274,38 @@ class RunTests(unittest.TestCase):
             self.assertIn(expected, html)
         self.assertIn("stop-loss ₹347.05 (+3.6%)", text)
         self.assertNotIn("Likely move from the open", html)
+
+    def test_a_planned_sell_email_shows_its_target(self):
+        from app.services.daily_signal_engine.email_generation import build_daily_digest_email, build_signal_email
+
+        forecast = {"p_beat": 0.45, "p_call": 0.55, "q10": -0.026, "q50": -0.001, "q90": 0.023, "reference_close": 335.0,
+                    "low_price": 326.3, "mid_price": 334.7, "high_price": 342.7, "stop_price": 342.7, "last_session": "2026-12-23",
+                    "plan": {"entry": "open", "skip_gap": 0.01, "skip_below": 331.65, "stop_pct": 0.036, "stop_price": 347.06,
+                             "target_pct": 0.036, "target_price": 322.94, "exit": "target or close"}}
+        signal = {"symbol": "TATAPOWER", "company_name": "Tata Power", "direction": "SELL", "entry_low": 335.0, "entry_high": 335.0,
+                  "target_price": 322.94, "stop_loss": 347.06, "risk_reward": 1.0, "confidence": 0.55, "signal_rank": 1,
+                  "explanation_json": {"forecast": forecast, "reasons": ["Weak against its sector"]}}
+        subject, text, html = build_signal_email(signal_date="2026-12-23", market="NSE", signals=[signal], unsubscribe_url="u",
+                                                 risk_level="Balanced", signal_type="1-day")
+        self.assertIn("Buy back at ₹322.95 (−3.6%), else by 3:15 PM", html)
+        self.assertIn("target ₹322.95 (−3.6%), else buy back by 3:15 PM", text)
+        self.assertIn("keep the stop 3.6% above it and the target 3.6% below it", text)
+        self.assertNotIn("No target", html)
+        _, digest_text, digest_html = build_daily_digest_email(
+            target_date="2026-12-23", market="NSE", risk_level="Balanced", unsubscribe_url="u",
+            horizons=[{"horizon": 1, "signals": [signal], "notes": {}, "captions": {}}])
+        self.assertIn("Buy back at ₹322.95 (−3.6%), else by 3:15 PM", digest_html)
+        self.assertIn("a stop-loss, a target and an exit", digest_html)  # the preheader
+        self.assertIn("TATAPOWER SELL", digest_text)
+
+    def test_the_plan_note_quotes_the_target(self):
+        plan = {"calls": 2074, "first_day": "2023-10-30", "last_day": "2026-10-22", "skip_gap": 0.01, "moved_rate": 0.621,
+                "stop_rate": 0.0897, "target_vol": 1.5, "target_rate": 0.1143, "avg_after_cost": 0.00308, "cost": 0.0015,
+                "avg_loss": -0.01602, "worst_5pct": -0.03268}
+        note = dts._plan_note({"publish": {"sell": {"cut": 0.46, "confirmed": True, "plan": plan}}})
+        self.assertIn("a profit target the same distance below it", note)
+        self.assertIn("reached the target 11% of the time, hit the stop 9% of the time", note)
+        self.assertNotIn("no profit target", note)
 
     def test_the_plan_note_quotes_the_tested_plan(self):
         plan = {"calls": 3469, "first_day": "2023-10-30", "last_day": "2026-10-22", "skip_gap": 0.01, "moved_rate": 0.6031,

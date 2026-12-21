@@ -1112,6 +1112,7 @@ def run_daily_prediction(
     forecast_count = 0
     typical = None
     tracking: dict[str, list[str]] = {}
+    withheld: dict[str, int] = {}
     report = forecast_engine.load_report(horizon_days) or {}
 
     artifact = forecast_engine.load_artifact(horizon_days)
@@ -1128,6 +1129,7 @@ def run_daily_prediction(
         else:
             typical = round(forecast_engine.display_probability(float(predictions["p_beat"].median()), artifact.get("calibration")), 4)
             calls = _select_forecasts(predictions, risk_level, horizon_days, publish)
+            withheld = _withheld_by_risk(predictions, horizon_days, publish, calls)
             for index, (_, row) in enumerate(calls.iterrows(), 1):
                 signal_rows.append(_forecast_signal_row(row, horizon_days, artifact, run_id, index,
                                                         model_version, run_day, target_date, market, typical))
@@ -1180,7 +1182,7 @@ def run_daily_prediction(
             # untouched half of the test and over the latest sessions: what the
             # app quotes beside each list.
             "publish": publish,
-            "side_notes": _side_notes(publish, horizon_days, signal_rows),
+            "side_notes": _side_notes(publish, horizon_days, signal_rows, withheld, risk_level),
             "live_record": _live_forecast_record(horizon_days),
             # The calls each tested side would make, published or not; graded
             # into "tracked" once the window closes (see _grade_tracked_calls).
@@ -1458,9 +1460,23 @@ def _would_be_calls(predictions: pd.DataFrame, horizon: int, publish: dict[str, 
     }
 
 
-def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[dict[str, Any]]) -> dict[str, str]:
-    """Why a side has no calls in this run: nothing reached its tested bar today,
-    it slipped below the bar over the recent stretch, or even its strongest calls
+def _side_count(calls: pd.DataFrame, side: str) -> int:
+    return int((calls["direction"] == side.upper()).sum()) if not calls.empty and "direction" in calls else 0
+
+
+def _withheld_by_risk(predictions: pd.DataFrame, horizon: int, publish: dict[str, Any] | None, calls: pd.DataFrame) -> dict[str, int]:
+    """How many of today's tested calls on each side this risk level left out for their wider range."""
+    if not publish:
+        return {}
+    tested = _select_forecasts(predictions, "Aggressive", horizon, publish)
+    return {side: missing for side in ("buy", "sell") if (missing := _side_count(tested, side) - _side_count(calls, side)) > 0}
+
+
+def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[dict[str, Any]],
+                withheld: dict[str, int] | None = None, risk_level: str | None = None) -> dict[str, str]:
+    """Why a side has no calls in this run: today's calls are all wider-range
+    stocks than the risk level accepts, nothing reached its tested bar today, it
+    slipped below the bar over the recent stretch, or even its strongest calls
     tested too close to a coin toss. Shown in place of the list, and in the email."""
     if not publish:
         return {}
@@ -1472,6 +1488,14 @@ def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[
         buy = side == "buy"
         moved, versus = ("rose", "beat") if buy else ("fell", "lagged")
         rule = publish.get(side) or {}
+        if (withheld or {}).get(side) and _published_rule(publish, side):
+            count = withheld[side]
+            notes[side] = (
+                f"Today's {count} {side} call{'s' if count > 1 else ''} {'are' if count > 1 else 'is'} on "
+                f"{'stocks' if count > 1 else 'a stock'} with a wider likely range than the {risk_level or 'chosen'} list "
+                f"accepts. The Aggressive list shows {'them' if count > 1 else 'it'}; this list does not swap in weaker, untested calls."
+            )
+            continue
         if _published_rule(publish, side):
             tested = rule.get("confirmation") or {}
             notes[side] = (
@@ -1517,21 +1541,33 @@ def _select_forecasts(
     With a publishing rule (fitted out of sample by calibrate_publishing.py) a
     call must clear the side's tested cut-off, a side whose cut-off did not hold
     up publishes nothing, and the list is short: a few a day, two per sector.
-    Without one (an older artifact) the strongest of the day are listed."""
+    The list is picked from every stock, exactly as it was tested; a risk level
+    then leaves out the calls with a wider range than it accepts, rather than
+    reaching past them for weaker calls that were never tested (those did worse
+    live: Balanced and Conservative earned less than the full list, Nov-Dec 2026).
+    Without a rule (an older artifact) the strongest of the day within the risk
+    level's range are listed."""
     work = predictions.copy()
     work["width"] = work["q90"] - work["q10"]
     limit = work["width"].quantile(_RISK_RANGE_QUANTILE.get(risk_level, 0.8))
-    work = work[work["width"] <= limit + 1e-12]
     if "rank_score" not in work.columns:
         work["rank_score"] = work["p_beat"]
-    per_day, sector_cap = MAX_SELECTED_SIGNALS, _MAX_PER_SECTOR
-    buy_pool, sell_pool = work, work if horizon == 1 else work.iloc[0:0]
-    if publish is not None:
-        per_day = min(per_day, int(publish.get("max_per_day") or per_day))
-        sector_cap = int(publish.get("sector_cap") or sector_cap)
-        buy_rule, sell_rule = _published_rule(publish, "buy"), _published_rule(publish, "sell")
-        buy_pool = work[work["p_beat"] >= buy_rule["cut"]] if buy_rule else work.iloc[0:0]
-        sell_pool = work[work["p_beat"] <= sell_rule["cut"]] if sell_rule and horizon == 1 else work.iloc[0:0]
+    if publish is None:
+        work = work[work["width"] <= limit + 1e-12]
+        return _side_lists(work, work if horizon == 1 else work.iloc[0:0], MAX_SELECTED_SIGNALS, _MAX_PER_SECTOR)
+    per_day = min(MAX_SELECTED_SIGNALS, int(publish.get("max_per_day") or MAX_SELECTED_SIGNALS))
+    sector_cap = int(publish.get("sector_cap") or _MAX_PER_SECTOR)
+    buy_rule, sell_rule = _published_rule(publish, "buy"), _published_rule(publish, "sell")
+    buy_pool = work[work["p_beat"] >= buy_rule["cut"]] if buy_rule else work.iloc[0:0]
+    sell_pool = work[work["p_beat"] <= sell_rule["cut"]] if sell_rule and horizon == 1 else work.iloc[0:0]
+    calls = _side_lists(buy_pool, sell_pool, per_day, sector_cap)
+    if calls.empty:
+        return calls
+    return calls[calls["width"] <= limit + 1e-12].reset_index(drop=True)
+
+
+def _side_lists(buy_pool: pd.DataFrame, sell_pool: pd.DataFrame, per_day: int, sector_cap: int) -> pd.DataFrame:
+    """The strongest buys, then the strongest sells among the rest, capped per day and per sector."""
     buys = _pick(buy_pool.sort_values(["p_beat", "rank_score"], ascending=False), per_day, sector_cap)
     rows = [row.copy() for row in buys]
     for row in rows:
@@ -1552,8 +1588,9 @@ def _trade_plan(forecast: dict[str, Any], row: pd.Series, horizon: int, publish:
 
     Measured in calibrate_publishing.trade_plan: sell at the open unless it opens
     more than skip_gap below the close, a stop-loss stop_vol daily volatilities
-    above the entry, no profit target, buy back by the close. Other calls get no
-    plan, because none was tested for them.
+    above the entry and a profit target target_vol below it, otherwise buy back
+    by the close. A plan saved before targets were tested has none. Other calls
+    get no plan, because none was tested for them.
     """
     rule = ((publish or {}).get("sell") or {}).get("plan")
     vol = float(row.get("vol20") or 0.0)
@@ -1561,7 +1598,7 @@ def _trade_plan(forecast: dict[str, Any], row: pd.Series, horizon: int, publish:
         return None
     close = float(forecast["reference_close"])
     stop_pct = float(rule["stop_vol"]) * vol
-    return {
+    plan = {
         "entry": "open",
         "skip_gap": float(rule["skip_gap"]),
         "skip_below": round(close * (1 - float(rule["skip_gap"])), 2),
@@ -1571,6 +1608,16 @@ def _trade_plan(forecast: dict[str, Any], row: pd.Series, horizon: int, publish:
         "exit": "close",
         "cost": float(rule.get("cost") or _PLAN_COST),
     }
+    if rule.get("target_vol"):
+        target_pct = float(rule["target_vol"]) * vol
+        plan.update({
+            "target_pct": round(target_pct, 5),
+            # Priced from yesterday's close like the stop; once the market opens
+            # the app moves both to the actual open, as they were tested.
+            "target_price": round(close * (1 - target_pct), 2),
+            "exit": "target or close",
+        })
+    return plan
 
 
 def _forecast_signal_row(row: pd.Series, horizon: int, artifact: dict[str, Any], run_id: str, rank: int,
@@ -1606,11 +1653,16 @@ def _forecast_signal_row(row: pd.Series, horizon: int, artifact: dict[str, Any],
         # the forecast runs from the next open.
         "entry_low": close,
         "entry_high": close,
-        "target_price": forecast["mid_price"],
+        # The plan's profit target where one was tested; otherwise the forecast's middle.
+        "target_price": plan["target_price"] if plan and plan.get("target_price") else forecast["mid_price"],
         "stop_loss": plan["stop_price"] if plan else forecast["stop_price"],
         "confidence": round(float(forecast["p_call"]), 6),
         "expected_r": round(forecast["q50"], 6),
-        "risk_reward": round((upside / downside) if buy and downside > 0 else (downside / upside) if upside > 0 else 0.0, 6),
+        "risk_reward": round(
+            plan["target_pct"] / plan["stop_pct"] if plan and plan.get("target_pct") and plan["stop_pct"] > 0
+            else (upside / downside) if buy and downside > 0 else (downside / upside) if upside > 0 else 0.0,
+            6,
+        ),
         "final_score": round(float(forecast["p_call"]), 6),
         "setup_type": "forecast",
         "explanation_json": {"reasons": forecast["context"], "forecast": forecast, "horizon_days": horizon},
@@ -1700,7 +1752,7 @@ def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | No
                 "moved": sum(1 for g in known if g["moved"]),
                 "avg_edge_pct": round(sum(g["edge_pct"] for g in mine) / len(mine), 3),
             }
-        planned = [g for g in graded if g.get("plan") in {"held", "stopped", "skipped"}]
+        planned = [g for g in graded if g.get("plan") in {"held", "stopped", "target", "skipped"}]
         if planned:
             taken = [g for g in planned if g["plan"] != "skipped" and isinstance(g.get("plan_pct"), (int, float))]
             record["plan"] = {
@@ -1708,6 +1760,7 @@ def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | No
                 "taken": len(taken),
                 "skipped": sum(1 for g in planned if g["plan"] == "skipped"),
                 "stopped": sum(1 for g in taken if g["plan"] == "stopped"),
+                "targets": sum(1 for g in taken if g["plan"] == "target"),
                 "wins": sum(1 for g in taken if g["plan_pct"] > 0),
                 "avg_pct": round(sum(g["plan_pct"] for g in taken) / len(taken), 3) if taken else None,
                 "total_pct": round(sum(g["plan_pct"] for g in taken), 3) if taken else None,
@@ -1717,7 +1770,7 @@ def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | No
             sessions = []
             for day in days:
                 calls = sorted((g for g in graded if g["date"] == day), key=lambda g: (g["direction"], g["symbol"]))
-                taken = [g for g in calls if g.get("plan") in {"held", "stopped"} and isinstance(g.get("plan_pct"), (int, float))]
+                taken = [g for g in calls if g.get("plan") in {"held", "stopped", "target"} and isinstance(g.get("plan_pct"), (int, float))]
                 sessions.append({
                     "date": day,
                     "calls": calls,
@@ -1977,11 +2030,18 @@ def _plan_note(summary: dict[str, Any]) -> str | None:
     if not isinstance(plan, dict) or not plan.get("calls"):
         return None
     first, last = (date.fromisoformat(plan[k]).strftime("%b %Y") for k in ("first_day", "last_day"))
+    if plan.get("target_vol"):
+        levels = ("a stop-loss above your entry and a profit target the same distance below it, each sized to the "
+                  "stock's usual daily move; otherwise buy back before the close")
+        hits = (f"reached the target {round(plan['target_rate'] * 100)}% of the time, hit the stop "
+                f"{round(plan['stop_rate'] * 100)}% of the time")
+    else:
+        levels = "a stop-loss above your entry sized to the stock's usual daily move, no profit target, buy back before the close"
+        hits = f"hit the stop {round(plan['stop_rate'] * 100)}% of the time"
     return (
         f"The sell plan was tested on {plan['calls']:,} calls ({first} to {last}): sell at the open, skip it if it "
-        f"opens more than {plan['skip_gap'] * 100:.0f}% below yesterday's close, a stop-loss above your entry sized to "
-        f"the stock's usual daily move, no profit target, buy back before the close. It moved the right way "
-        f"{round(plan['moved_rate'] * 100)}% of the time, hit the stop {round(plan['stop_rate'] * 100)}% of the time, and "
+        f"opens more than {plan['skip_gap'] * 100:.0f}% below yesterday's close, {levels}. It moved the right way "
+        f"{round(plan['moved_rate'] * 100)}% of the time, {hits}, and "
         f"made {plan['avg_after_cost'] * 100:+.2f}% a trade after {plan['cost'] * 100:.2f}% costs; the average loss was "
         f"{abs(plan['avg_loss']) * 100:.1f}% and the worst 1 in 20 lost {abs(plan['worst_5pct']) * 100:.1f}%."
     )
@@ -2441,7 +2501,8 @@ _INTRADAY_BARS = BoundedCache(maxsize=500)
 # Retail intraday round trip (brokerage, STT, charges, slippage), as in calibrate_publishing.
 _PLAN_COST = 0.0015
 # What a graded forecast keeps in its outcome notes, for the scorecard.
-_OUTCOME_NOTE_KEYS = ("moved", "move_pct", "market_pct", "source", "plan", "plan_pct", "plan_entry", "plan_stop", "plan_gap_pct")
+_OUTCOME_NOTE_KEYS = ("moved", "move_pct", "market_pct", "source", "plan", "plan_pct", "plan_entry", "plan_stop",
+                      "plan_target", "plan_gap_pct")
 
 
 def _history_for(ticker: str, history_by_ticker: dict[str, pd.DataFrame]) -> pd.DataFrame:
@@ -2586,9 +2647,10 @@ def _window_move(bars: list[dict[str, Any]], horizon: int) -> float | None:
 def _plan_result(forecast: dict[str, Any], bar: dict[str, Any]) -> dict[str, Any] | None:
     """How the printed intraday sell plan did on the day, judged as it was tested:
     skipped if it opened more than skip_gap below the reference close; otherwise
-    sold at the open, stopped out if the day's high reached the stop (daily bars
-    can't show whether the high came first, so a touch counts), else bought back
-    at the close. After _PLAN_COST."""
+    sold at the open and stopped out if the day's high reached the stop, else
+    bought back at the target if the day's low reached it, else at the close.
+    Daily bars can't show whether the high came before the low, so a day that
+    touched both counts as stopped. After _PLAN_COST."""
     plan = forecast.get("plan")
     close = forecast.get("reference_close")
     if not isinstance(plan, dict) or not close:
@@ -2602,13 +2664,20 @@ def _plan_result(forecast: dict[str, Any], bar: dict[str, Any]) -> dict[str, Any
         return {"plan": "skipped", "plan_gap_pct": round(gap * 100, 3)}
     stop_pct = float(plan["stop_pct"])
     stop = o * (1 + stop_pct)
-    stopped = high >= stop
-    net = (-stop_pct if stopped else 1 - last / o) - cost
+    target_pct = float(plan.get("target_pct") or 0.0)
+    target = o * (1 - target_pct) if target_pct > 0 else None
+    if high >= stop:
+        outcome, gross = "stopped", -stop_pct
+    elif target is not None and bar.get("low") is not None and float(bar["low"]) <= target:
+        outcome, gross = "target", target_pct
+    else:
+        outcome, gross = "held", 1 - last / o
     return {
-        "plan": "stopped" if stopped else "held",
-        "plan_pct": round(net * 100, 3),
+        "plan": outcome,
+        "plan_pct": round((gross - cost) * 100, 3),
         "plan_entry": round(o, 2),
         "plan_stop": round(stop, 2),
+        **({"plan_target": round(target, 2)} if target is not None else {}),
         "plan_gap_pct": round(gap * 100, 3),
     }
 

@@ -73,7 +73,9 @@ export type Forecast = {
 
 /**
  * Sell at the open unless it opens below `skip_below`; stop-loss `stop_pct` above
- * the entry (`stop_price` from the last close); no target; buy back by the close.
+ * the entry (`stop_price` from the last close); buy back at the target `target_pct`
+ * below the entry (`target_price` from the last close) or else by the close. Plans
+ * made before targets were tested have no target.
  */
 export type TradePlan = {
   entry: 'open';
@@ -81,8 +83,10 @@ export type TradePlan = {
   skip_below: number;
   stop_pct: number;
   stop_price: number;
+  target_pct?: number;
+  target_price?: number;
   daily_vol: number;
-  exit: 'close';
+  exit: 'close' | 'target or close';
   /** Round-trip costs the plan was tested with. */
   cost?: number;
 };
@@ -90,6 +94,8 @@ export type TradePlan = {
 /** How the sell plan did on the untouched half of the test, after `cost` a trade. */
 export type PlanStats = {
   stop_vol: number;
+  /** Target distance in daily volatilities; absent on plans tested without one. */
+  target_vol?: number;
   skip_gap: number;
   cost: number;
   first_day: string;
@@ -99,6 +105,10 @@ export type PlanStats = {
   skipped_avg_after_cost: number;
   moved_rate: number;
   stop_rate: number;
+  /** Share of taken trades that reached the target (and not the stop). */
+  target_rate?: number;
+  /** The same calls held to the close without a target, for comparison. */
+  no_target_avg_after_cost?: number;
   avg_after_cost: number;
   win_rate: number;
   avg_win: number;
@@ -151,8 +161,8 @@ export type GradedCall = {
   move_pct?: number | null;
   market_pct?: number | null;
   edge_pct?: number;
-  /** How the printed sell plan did: held to the close, stopped out, or skipped at the open. */
-  plan?: 'held' | 'stopped' | 'skipped';
+  /** How the printed sell plan did: held to the close, stopped out, reached the target, or skipped at the open. */
+  plan?: 'held' | 'stopped' | 'target' | 'skipped';
   /** The plan's result after costs, in percent. */
   plan_pct?: number;
 };
@@ -169,7 +179,7 @@ export type LiveRecord = {
   buy?: LiveSide;
   sell?: LiveSide;
   /** The sell plan as printed, graded live. */
-  plan?: { calls: number; taken: number; skipped: number; stopped: number; wins: number; avg_pct: number | null; total_pct: number | null };
+  plan?: { calls: number; taken: number; skipped: number; stopped: number; targets?: number; wins: number; avg_pct: number | null; total_pct: number | null };
   /** The last five graded sessions, newest first. */
   sessions?: ScoredSession[];
   latest?: ScoredSession | null;

@@ -139,6 +139,26 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("rose 58%", notes["buy"])
         self.assertEqual(dts._side_notes(publish, 3, [{"direction": "BUY"}]), {})
 
+    def test_risk_levels_only_leave_out_tested_calls_never_add_weaker_ones(self):
+        preds = pd.DataFrame({
+            "ticker": [f"T{i}.NS" for i in range(6)], "sector": [f"S{i}" for i in range(6)],
+            # T0 and T1 are the day's strongest sells but have the widest ranges.
+            "p_beat": [0.30, 0.32, 0.40, 0.42, 0.44, 0.60],
+            "q10": [-0.08, -0.07, -0.01, -0.01, -0.01, -0.01], "q90": [0.08, 0.07, 0.01, 0.01, 0.01, 0.01],
+        })
+        publish = {"max_per_day": 3, "sector_cap": 2, "sell": self.rule(0.46)}
+        tested = dts._select_forecasts(preds, "Aggressive", horizon=1, publish=publish)
+        self.assertEqual(list(tested["ticker"]), ["T0.NS", "T1.NS", "T2.NS"])
+        conservative = dts._select_forecasts(preds, "Conservative", horizon=1, publish=publish)
+        # T3 and T4 also pass the cut-off but were not in the tested list, so they do not step in.
+        self.assertEqual(list(conservative["ticker"]), ["T2.NS"])
+        self.assertEqual(dts._withheld_by_risk(preds, 1, publish, conservative), {"sell": 2})
+        only_wide = preds.assign(q10=[-0.08, -0.07, -0.06, -0.01, -0.01, -0.01], q90=[0.08, 0.07, 0.06, 0.01, 0.01, 0.01])
+        none_left = dts._select_forecasts(only_wide, "Conservative", horizon=1, publish=publish)
+        self.assertTrue(none_left.empty)
+        note = dts._side_notes(publish, 1, [], dts._withheld_by_risk(only_wide, 1, publish, none_left), "Conservative")["sell"]
+        self.assertIn("Today's 3 sell calls are on stocks with a wider likely range than the Conservative list accepts", note)
+
     def test_the_daily_cap_applies_to_each_side(self):
         preds = pd.DataFrame({
             "ticker": [f"T{i}.NS" for i in range(12)], "sector": [f"S{i}" for i in range(12)],

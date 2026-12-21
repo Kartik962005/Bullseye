@@ -15,13 +15,15 @@ the confidence a call needs before it is published:
      rolls that window forward with live results and pauses a side whose recent
      record slips below the bar, even if it held up over the whole test;
   5. measures the intraday sell plan the app prints (skip a stock that opened
-     well below its previous close, a stop-loss sized to its daily volatility,
-     no target, buy back at the close) on the second half's published calls,
-     against each traded day's high and low, after realistic retail costs.
+     well below its previous close, a stop-loss and a profit target sized to its
+     daily volatility, otherwise buy back at the close) on the second half's
+     published calls, against each traded day's high and low, after realistic
+     retail costs.
 
     cd backend
-    python scripts/calibrate_publishing.py            # report only
-    python scripts/calibrate_publishing.py --write    # also save the rule into the artifacts
+    python scripts/calibrate_publishing.py                  # report only
+    python scripts/calibrate_publishing.py --write          # also save the rule into the artifacts
+    python scripts/calibrate_publishing.py --write --h 1    # one horizon only
 """
 from __future__ import annotations
 
@@ -49,14 +51,22 @@ CONFIRM_RATE = 0.55       # second half: both rates at least this, or the side i
 CONFIRM_T = 2.0           # and the daily edge must be clear of noise
 MIN_CALLS = 250           # too few calls on either half and the rate means little
 RECENT_SESSIONS = 120     # the latest stretch of the test, kept day by day (matches the app)
-MAX_PER_DAY = 5
+# Calls a day per horizon. Intraday sells: the 3 strongest. On the walk-forward
+# predictions (Dec 2026) the top 3 fell 61% of the time against 59.5% for the top
+# 5, and made +0.33% a trade after costs against +0.25%, on both halves and in
+# every year from 2020 to 2026. The 3- and 5-session buys stay at 5.
+MAX_PER_DAY = {1: 3, 3: 5, 5: 5}
 SECTOR_CAP = 2
 BUY_CUTS = [0.50, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.60, 0.62, 0.65]
 SELL_CUTS = [0.46, 0.45, 0.44, 0.43, 0.42, 0.41, 0.40, 0.38, 0.36, 0.34]
 # The intraday sell plan. Chosen on the whole test (Nov 2026): a stop at 1.5x the
-# daily volatility beat none, fixed stops and 1x/2x; every fixed profit target
-# earned less than holding to the close; sells that opened >1% down lost money.
+# daily volatility beat none, fixed stops and 1x/2x; sells that opened >1% down
+# lost money. Profit targets (Dec 2026, both halves and the live calls since
+# 29 Oct): a near target such as 0.5x is reached often but cuts the average a
+# trade to almost nothing; from 1.5x out a target earns about what holding to
+# the close does. 1.5x mirrors the stop, so a broker can hold both orders.
 PLAN_STOP_VOL = 1.5     # stop-loss above the entry: this many 20-day daily volatilities
+PLAN_TARGET_VOL = 1.5   # profit target below the entry: this many 20-day daily volatilities
 PLAN_SKIP_GAP = 0.01    # skip a sell that opens this much below the previous close
 PLAN_COST = 0.0015      # retail intraday round trip: brokerage, STT, charges, slippage
 PLAN_RECENT_SESSIONS = 125  # about six months, quoted beside the full test
@@ -84,13 +94,13 @@ def oos_predictions(data: pd.DataFrame, h: int, chosen: str) -> pd.DataFrame:
     return pd.concat(pieces, ignore_index=True)
 
 
-def picks(frame: pd.DataFrame, side: str, cut: float) -> pd.DataFrame:
+def picks(frame: pd.DataFrame, side: str, cut: float, per_day: int) -> pd.DataFrame:
     """What would have been published: past the cut-off, strongest first, capped per sector and per day."""
     buy = side == "buy"
     passing = frame[frame["p"] >= cut] if buy else frame[frame["p"] <= cut]
     ordered = passing.sort_values(["date", "p", "s"], ascending=[True, not buy, not buy])
     ordered = ordered[ordered.groupby(["date", "sector"]).cumcount() < SECTOR_CAP]
-    return ordered.groupby("date").head(MAX_PER_DAY)
+    return ordered.groupby("date").head(per_day)
 
 
 def stats(chosen: pd.DataFrame, frame: pd.DataFrame, h: int, side: str) -> dict:
@@ -121,7 +131,7 @@ def recent(frame: pd.DataFrame, h: int, side: str, cut: float) -> dict:
     row per session: [date, calls, moved as called, beat (buy) or lagged (sell) the market]."""
     days = sorted(frame["date"].unique())[-RECENT_SESSIONS:]
     window = frame[frame["date"].isin(days)]
-    chosen = picks(window, side, cut)
+    chosen = picks(window, side, cut, MAX_PER_DAY[h])
     sign = 1 if side == "buy" else -1
     daily = (
         chosen.assign(moved=sign * chosen[f"fwd_{h}"] > 0, market=sign * chosen[f"excess_{h}"] > 0)
@@ -140,9 +150,10 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
     """The intraday sell plan the app prints, measured on these (published) calls.
 
     Sell at the open unless it opened more than PLAN_SKIP_GAP below the previous
-    close; stop at PLAN_STOP_VOL x the 20-day daily volatility above the open; no
-    target; buy back at the close. Daily bars do not show whether the high came
-    before the low, so a day that touched the stop counts as stopped.
+    close; stop at PLAN_STOP_VOL x the 20-day daily volatility above the open and
+    a target PLAN_TARGET_VOL x below it; otherwise buy back at the close. Daily
+    bars do not show whether the high came before the low, so a day that touched
+    the stop counts as stopped, even if it also reached the target.
     """
     rows = []
     for ticker, group in chosen.groupby("ticker"):
@@ -156,18 +167,21 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
             i = position.get(str(day)[:10])
             if i is None or i < 21 or i + 1 >= len(f):
                 continue
-            o, high, close = (float(f.at[i + 1, k]) for k in ("open", "high", "close"))
-            if min(o, high, close) <= 0:
+            o, high, low, close = (float(f.at[i + 1, k]) for k in ("open", "high", "low", "close"))
+            if min(o, high, low, close) <= 0:
                 continue
-            rows.append((o / float(f.at[i, "close"]) - 1, 1 - close / o, high / o - 1, float(returns.iloc[i - 19:i + 1].std()),
-                         str(day)[:10]))
+            rows.append((o / float(f.at[i, "close"]) - 1, 1 - close / o, high / o - 1, 1 - low / o,
+                         float(returns.iloc[i - 19:i + 1].std()), str(day)[:10]))
     if len(rows) < MIN_CALLS:
         return None
-    gap, short, adverse, vol, days = (np.array(column) for column in zip(*rows))
+    gap, short, adverse, favourable, vol, days = (np.array(column) for column in zip(*rows))
     keep = gap > -PLAN_SKIP_GAP
     stop = PLAN_STOP_VOL * vol[keep]
+    target = PLAN_TARGET_VOL * vol[keep]
     stopped = adverse[keep] >= stop
-    net = np.where(stopped, -stop, short[keep]) - PLAN_COST
+    reached = ~stopped & (favourable[keep] >= target)
+    net = np.where(stopped, -stop, np.where(reached, target, short[keep])) - PLAN_COST
+    without_target = np.where(stopped, -stop, short[keep]) - PLAN_COST
     # Taking every call of a day with the same money in each: all are shorts on
     # the same day, so they win and lose together.
     by_day = pd.Series(net).groupby(days[keep]).mean().sort_index()
@@ -178,6 +192,7 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
     recent = np.isin(days[keep], list(recent_days))
     return {
         "stop_vol": PLAN_STOP_VOL,
+        "target_vol": PLAN_TARGET_VOL,
         "skip_gap": PLAN_SKIP_GAP,
         "cost": PLAN_COST,
         "first_day": str(min(days)),
@@ -187,6 +202,9 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
         "skipped_avg_after_cost": round(float(short[~keep].mean() - PLAN_COST), 5),
         "moved_rate": round(float((short[keep] > 0).mean()), 4),
         "stop_rate": round(float(stopped.mean()), 4),
+        "target_rate": round(float(reached.mean()), 4),
+        "median_target": round(float(np.median(target)), 5),
+        "no_target_avg_after_cost": round(float(without_target.mean()), 5),
         "avg_after_cost": round(float(net.mean()), 5),
         "win_rate": round(float((net > 0).mean()), 4),
         "avg_win": round(float(net[net > 0].mean()), 5),
@@ -221,8 +239,8 @@ def decide(select: pd.DataFrame, confirm: pd.DataFrame, h: int, side: str) -> tu
     cuts = BUY_CUTS if side == "buy" else SELL_CUTS
     table = []
     for cut in cuts:
-        table.append({"cut": cut, "selection": stats(picks(select, side, cut), select, h, side),
-                      "confirmation": stats(picks(confirm, side, cut), confirm, h, side)})
+        table.append({"cut": cut, "selection": stats(picks(select, side, cut, MAX_PER_DAY[h]), select, h, side),
+                      "confirmation": stats(picks(confirm, side, cut, MAX_PER_DAY[h]), confirm, h, side)})
     rule = None
     for row in table:  # loosest first
         s = row["selection"]
@@ -250,9 +268,10 @@ def fmt_recent(r: dict) -> str:
 
 def main() -> None:
     write = "--write" in sys.argv
+    only = {int(sys.argv[i + 1]) for i, arg in enumerate(sys.argv[:-1]) if arg == "--h"}
     frames = pd.read_pickle(FRAMES_CACHE)
     df = None
-    for h in HORIZONS:
+    for h in (h for h in HORIZONS if not only or h in only):
         cache = os.path.join(_HERE, f"oos_forecast_h{h}.pkl")
         report_path = os.path.join(ARTIFACT_DIR, f"forecast_report_h{h}.json")
         report = json.load(open(report_path, encoding="utf-8"))
@@ -281,7 +300,7 @@ def main() -> None:
               f"{report['confirmation']['sell']['lag_rate']}")
         print(f"  base rates  selection {base_rates(select, h)}  confirmation {base_rates(confirm, h)}")
 
-        publish = {"max_per_day": MAX_PER_DAY, "sector_cap": SECTOR_CAP, "bar": CONFIRM_RATE,
+        publish = {"max_per_day": MAX_PER_DAY[h], "sector_cap": SECTOR_CAP, "bar": CONFIRM_RATE,
                    "first_day": str(confirm["date"].min()), "last_day": str(confirm["date"].max()),
                    "days": int(confirm["date"].nunique()), "base": base_rates(confirm, h)}
         for side in ("buy", "sell") if h == 1 else ("buy",):
@@ -301,7 +320,7 @@ def main() -> None:
                 print(f"  {side.upper()} last {RECENT_SESSIONS} sessions ({r['first_day']}..{r['last_day']}): "
                       f"{fmt_recent(r)} -> {'holds' if holds else 'below the bar: the app pauses this side'}")
                 if side == "sell" and h == 1:
-                    rule["plan"] = trade_plan(picks(confirm, side, rule["cut"]), frames["price_frames"])
+                    rule["plan"] = trade_plan(picks(confirm, side, rule["cut"], MAX_PER_DAY[h]), frames["price_frames"])
                     print(f"  SELL plan on the confirmation half: {json.dumps(rule['plan'])}")
             print(f"  {side.upper()} rule: {json.dumps({k: v for k, v in rule.items() if k != 'recent'})}")
             # Published only when confirmed; otherwise kept so the app can explain the pause.

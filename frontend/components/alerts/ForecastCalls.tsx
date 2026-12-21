@@ -208,9 +208,22 @@ function useSessionLevels(symbols: string[], active: boolean) {
 
 type Live =
   | { kind: 'skipped'; open: number; gap: number }
-  | { kind: 'open' | 'stopped'; open: number; gap: number; stop: number; last: number | null; high: number | null; low: number | null; pnl: number | null };
+  | {
+      kind: 'open' | 'stopped' | 'target';
+      open: number;
+      gap: number;
+      stop: number;
+      target: number | null;
+      /** Both levels were touched today; the day's range can't tell which came first. */
+      both: boolean;
+      last: number | null;
+      high: number | null;
+      low: number | null;
+      pnl: number | null;
+    };
 
-/** The plan priced from the actual open, as it was tested, and where it stands now. */
+/** The plan priced from the actual open, as it was tested, and where it stands now. A day that
+ * touched both the stop and the target counts as stopped, as in testing. */
 function liveState(level: SessionLevel | undefined, forecast: Forecast, buy: boolean, stopPct: number): Live | null {
   if (!level || !level.open) return null;
   const open = level.open;
@@ -218,9 +231,14 @@ function liveState(level: SessionLevel | undefined, forecast: Forecast, buy: boo
   const plan = forecast.plan;
   if (plan && !buy && gap < -plan.skip_gap) return { kind: 'skipped', open, gap };
   const stop = buy ? open * (1 - stopPct) : open * (1 + stopPct);
-  const hit = buy ? level.low !== null && level.low <= stop : level.high !== null && level.high >= stop;
-  const pnl = hit ? -stopPct : level.last ? (buy ? level.last / open - 1 : 1 - level.last / open) : null;
-  return { kind: hit ? 'stopped' : 'open', open, gap, stop, last: level.last, high: level.high, low: level.low, pnl };
+  const targetPct = !buy && plan?.target_pct ? plan.target_pct : 0;
+  const target = targetPct > 0 ? open * (1 - targetPct) : null;
+  const stopped = buy ? level.low !== null && level.low <= stop : level.high !== null && level.high >= stop;
+  const reached = target !== null && level.low !== null && level.low <= target;
+  const kind = stopped ? 'stopped' : reached ? 'target' : 'open';
+  const pnl =
+    kind === 'stopped' ? -stopPct : kind === 'target' ? targetPct : level.last ? (buy ? level.last / open - 1 : 1 - level.last / open) : null;
+  return { kind, open, gap, stop, target, both: stopped && reached, last: level.last, high: level.high, low: level.low, pnl };
 }
 
 function LiveLine({ live, buy, at }: { live: Live; buy: boolean; at?: string }) {
@@ -236,9 +254,11 @@ function LiveLine({ live, buy, at }: { live: Live; buy: boolean; at?: string }) 
   const status =
     live.kind === 'stopped'
       ? { text: `Stopped out ${signedPct(live.pnl ?? 0)}`, tone: 'text-[color:var(--down)]' }
-      : live.pnl !== null
-        ? { text: `${live.pnl >= 0 ? 'Ahead' : 'Behind'} ${signedPct(live.pnl)}`, tone: live.pnl >= 0 ? 'text-[color:var(--up)]' : 'text-[color:var(--down)]' }
-        : { text: 'In the trade', tone: 'text-white' };
+      : live.kind === 'target'
+        ? { text: `Target hit ${signedPct(live.pnl ?? 0)}`, tone: 'text-[color:var(--up)]' }
+        : live.pnl !== null
+          ? { text: `${live.pnl >= 0 ? 'Ahead' : 'Behind'} ${signedPct(live.pnl)}`, tone: live.pnl >= 0 ? 'text-[color:var(--up)]' : 'text-[color:var(--down)]' }
+          : { text: 'In the trade', tone: 'text-white' };
   return (
     <div className="mt-1.5 rounded-xl bg-white/[0.04] px-3 py-2 font-numeric text-[11.5px] leading-5 text-[color:var(--ink-2)]">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
@@ -250,6 +270,14 @@ function LiveLine({ live, buy, at }: { live: Live; buy: boolean; at?: string }) 
         <span>
           Stop from the open <span className="text-white">{orderPrice(live.stop)}</span>
         </span>
+        {live.target !== null && (
+          <>
+            <span aria-hidden className="text-[color:var(--ink-4)]">·</span>
+            <span>
+              Target <span className="text-white">{orderPrice(live.target)}</span>
+            </span>
+          </>
+        )}
         {live.last !== null && (
           <>
             <span aria-hidden className="text-[color:var(--ink-4)]">·</span>
@@ -260,8 +288,12 @@ function LiveLine({ live, buy, at }: { live: Live; buy: boolean; at?: string }) 
       </div>
       <div className="font-body text-[10.5px] text-[color:var(--ink-4)]">
         {live.kind === 'stopped'
-          ? `The day's ${buy ? 'low' : 'high'} reached the stop, so the trade is closed.`
-          : `${buy ? 'Sell' : 'Buy back'} by 3:15 PM if the stop isn't hit.`}
+          ? `The day's ${buy ? 'low' : 'high'} reached the stop, so the trade is closed.${
+              live.both ? " It also touched the target; the day's range can't show which came first, so this counts it as stopped, as testing did." : ''
+            }`
+          : live.kind === 'target'
+            ? "The day's low reached the target, so the trade is closed with that profit."
+            : `${buy ? 'Sell' : 'Buy back'} ${live.target !== null ? 'at the target, or ' : ''}by 3:15 PM if the stop isn't hit.`}
         {time ? ` Prices as of ${time}, from Yahoo; check your broker's screen before acting.` : ''}
       </div>
     </div>
@@ -303,6 +335,9 @@ function CallCard({
   const act = buy ? 'Buy' : 'Sell';
   const entryPrice = live && live.kind !== 'skipped' ? live.open : forecast.reference_close;
   const size = live?.kind === 'skipped' ? null : shares(sizing, entryPrice, stopPct);
+  // The tested profit target (intraday sells), priced from the close until the market opens.
+  const targetPct = !buy && plan?.target_pct ? plan.target_pct : null;
+  const targetNow = live && live.kind !== 'skipped' && live.target !== null ? live.target : plan?.target_price ?? null;
   return (
     <li className="rounded-2xl border border-white/[0.07] bg-white/[0.025]">
       <button type="button" onClick={() => setOpen(value => !value)} aria-expanded={open} className="flex w-full items-center gap-3 px-3.5 py-3 text-left sm:px-4">
@@ -340,9 +375,16 @@ function CallCard({
             <span className="text-[color:var(--ink-4)]">({buy ? '−' : '+'}{pct1(stopPct)})</span>
           </span>
           <span aria-hidden className="text-[color:var(--ink-4)]">·</span>
-          <span>No target</span>
+          {targetPct && targetNow ? (
+            <span>
+              Target <span className="text-[color:var(--up)]">{orderPrice(targetNow)}</span>{' '}
+              <span className="text-[color:var(--ink-4)]">(−{pct1(targetPct)})</span>
+            </span>
+          ) : (
+            <span>No target</span>
+          )}
           <span aria-hidden className="text-[color:var(--ink-4)]">·</span>
-          <span>{exitBy}</span>
+          <span>{targetPct ? `Else ${exitBy.charAt(0).toLowerCase()}${exitBy.slice(1)}` : exitBy}</span>
         </div>
         {plan && !live && <div className="text-[11.5px] text-[color:var(--ink-4)]">Skip it if it opens below {orderPrice(plan.skip_below)}</div>}
         {forecast.news?.big_news && (
@@ -388,13 +430,28 @@ function CallCard({
               broker offers it, so it fills even if the price jumps past) as soon as your {buy ? 'buy' : 'sell'} fills.
             </PlanRow>
             <PlanRow label="Target">
-              {plan
-                ? 'None. In testing, booking profit at any fixed level made less than holding to the close.'
-                : 'None. The call was tested from the open to the close, not to a price.'}
+              {targetPct && plan?.target_price ? (
+                <>
+                  <span className="text-white">{orderPrice(plan.target_price)}</span>, {pct1(targetPct)} below {close}, the same 1.5× daily move as the
+                  stop. Keep it {pct1(targetPct)} below the price you actually sell at
+                  {live && live.kind !== 'skipped' && live.target !== null ? `: ${orderPrice(live.target)} from today's open` : ''}. Place it as a
+                  limit buy order once your sell fills; if your broker offers a bracket or OCO (one-cancels-other) order, that holds the stop and the
+                  target together and cancels one when the other fills.
+                  {typeof planTested?.target_rate === 'number'
+                    ? ` In testing it was reached on ${pct(planTested.target_rate)} of trades; the rest were stopped out or bought back at the close.`
+                    : ''}
+                </>
+              ) : plan ? (
+                'None. In testing, booking profit at any fixed level made less than holding to the close.'
+              ) : (
+                'None. The call was tested from the open to the close, not to a price.'
+              )}
             </PlanRow>
             <PlanRow label="Exit">
               {horizon === 1
-                ? `${buy ? 'Sell' : 'Buy back'} by 3:15 PM if the stop hasn't been hit, before your broker squares off intraday trades.`
+                ? targetPct
+                  ? 'Buy back at the target, or by 3:15 PM if neither the stop nor the target has been hit, before your broker squares off intraday trades.'
+                  : `${buy ? 'Sell' : 'Buy back'} by 3:15 PM if the stop hasn't been hit, before your broker squares off intraday trades.`
                 : `Sell at the close on ${endLabel}, ${horizon} trading sessions after you buy.`}
             </PlanRow>
             <PlanRow label="Trailing stop">Not tested, so keep the stop where you set it.</PlanRow>
@@ -458,18 +515,40 @@ function PlanRecord({ tested }: { tested: PlanStats }) {
         This plan in testing, {monthYear(tested.first_day)} to {monthYear(tested.last_day)} ({tested.calls.toLocaleString('en-IN')} calls, after{' '}
         {(tested.cost * 100).toFixed(2)}% costs a trade)
       </div>
-      <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-2">
-        <Stat label="Fell" value={pct(tested.moved_rate)} />
-        <Stat label="Stopped out" value={pct(tested.stop_rate)} />
-        <Stat label="Per trade" value={signedPct2(tested.avg_after_cost)} tone={tested.avg_after_cost >= 0 ? 'up' : 'down'} />
-        <Stat label="Average win" value={signedPct(tested.avg_win)} />
-        <Stat label="Average loss" value={signedPct(tested.avg_loss)} />
-        {tested.recent ? (
-          <Stat label="Last 6 months" value={`${signedPct2(tested.recent.avg_after_cost)}`} tone={tested.recent.avg_after_cost >= 0 ? 'up' : 'down'} />
-        ) : (
+      {typeof tested.target_rate === 'number' ? (
+        <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-2">
+          <Stat label="Fell" value={pct(tested.moved_rate)} />
+          <Stat label="Hit target" value={pct(tested.target_rate)} />
+          <Stat label="Stopped out" value={pct(tested.stop_rate)} />
+          <Stat label="Per trade" value={signedPct2(tested.avg_after_cost)} tone={tested.avg_after_cost >= 0 ? 'up' : 'down'} />
+          <Stat label="Average win" value={signedPct(tested.avg_win)} />
+          <Stat label="Average loss" value={signedPct(tested.avg_loss)} />
+          {tested.recent ? (
+            <Stat label="Last 6 months" value={signedPct2(tested.recent.avg_after_cost)} tone={tested.recent.avg_after_cost >= 0 ? 'up' : 'down'} />
+          ) : (
+            <Stat label="Day win rate" value={typeof tested.day_win_rate === 'number' ? pct(tested.day_win_rate) : '–'} />
+          )}
           <Stat label="Worst 1 in 20" value={signedPct(tested.worst_5pct)} />
-        )}
-      </div>
+          {typeof tested.no_target_avg_after_cost === 'number' ? (
+            <Stat label="No target, per trade" value={signedPct2(tested.no_target_avg_after_cost)} />
+          ) : (
+            <Stat label="Skipped at open" value={tested.skipped.toLocaleString('en-IN')} />
+          )}
+        </div>
+      ) : (
+        <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-2">
+          <Stat label="Fell" value={pct(tested.moved_rate)} />
+          <Stat label="Stopped out" value={pct(tested.stop_rate)} />
+          <Stat label="Per trade" value={signedPct2(tested.avg_after_cost)} tone={tested.avg_after_cost >= 0 ? 'up' : 'down'} />
+          <Stat label="Average win" value={signedPct(tested.avg_win)} />
+          <Stat label="Average loss" value={signedPct(tested.avg_loss)} />
+          {tested.recent ? (
+            <Stat label="Last 6 months" value={`${signedPct2(tested.recent.avg_after_cost)}`} tone={tested.recent.avg_after_cost >= 0 ? 'up' : 'down'} />
+          ) : (
+            <Stat label="Worst 1 in 20" value={signedPct(tested.worst_5pct)} />
+          )}
+        </div>
+      )}
       {typeof tested.day_win_rate === 'number' && typeof tested.worst_day === 'number' && (
         <p className="mt-2">
           Taking all of a day&apos;s calls: {pct(tested.day_win_rate)} of days made money, the worst day lost {pct1(tested.worst_day)} a call
@@ -612,9 +691,9 @@ function recentLine(side: Side, recent: RecentRecord, bar: number) {
 
 function planWord(call: GradedCall) {
   if (call.plan === 'skipped') return { text: 'plan skipped', tone: 'text-[color:var(--ink-4)]' };
-  if ((call.plan === 'held' || call.plan === 'stopped') && typeof call.plan_pct === 'number') {
+  if ((call.plan === 'held' || call.plan === 'stopped' || call.plan === 'target') && typeof call.plan_pct === 'number') {
     return {
-      text: `${call.plan === 'stopped' ? 'stopped ' : 'plan '}${signedPct(call.plan_pct / 100)}`,
+      text: `${call.plan === 'stopped' ? 'stopped ' : call.plan === 'target' ? 'target ' : 'plan '}${signedPct(call.plan_pct / 100)}`,
       tone: call.plan_pct >= 0 ? 'text-[color:var(--up)]' : 'text-[color:var(--down)]',
     };
   }
@@ -739,7 +818,7 @@ export function Scorecard({
                   {signedPct2(plan.avg_pct / 100)} a trade
                 </dd>
                 <dd className="text-[11px] text-[color:var(--ink-4)]">
-                  {plan.taken} taken, {plan.stopped} stopped, {plan.skipped} skipped
+                  {plan.taken} taken, {plan.stopped} stopped{plan.targets ? `, ${plan.targets} hit target` : ''}, {plan.skipped} skipped
                 </dd>
               </div>
             )}

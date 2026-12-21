@@ -102,6 +102,68 @@ class PlanGradingTests(unittest.TestCase):
         self.assertTrue(graded["moved"])
 
 
+class PlanTargetGradingTests(unittest.TestCase):
+    """A plan with a profit target: the day's low reaching it books that profit."""
+
+    forecast = {"reference_close": 100.0, "plan": {"skip_gap": 0.01, "stop_pct": 0.03, "target_pct": 0.03}}
+
+    def test_target_reached_books_the_target(self):
+        result = dts._plan_result(self.forecast, {"open": 100.0, "high": 101.0, "low": 96.5, "close": 99.5})
+        self.assertEqual(result["plan"], "target")
+        self.assertAlmostEqual(result["plan_pct"], 2.85)  # 3% less 0.15% costs, not the close's 0.5%
+        self.assertEqual(result["plan_target"], 97.0)  # priced from the open
+
+    def test_a_day_that_touched_both_counts_as_stopped(self):
+        result = dts._plan_result(self.forecast, {"open": 100.0, "high": 103.2, "low": 96.0, "close": 98.0})
+        self.assertEqual(result["plan"], "stopped")
+        self.assertAlmostEqual(result["plan_pct"], -3.15)
+
+    def test_neither_level_held_to_the_close(self):
+        result = dts._plan_result(self.forecast, {"open": 100.0, "high": 102.0, "low": 97.5, "close": 98.0})
+        self.assertEqual(result["plan"], "held")
+        self.assertAlmostEqual(result["plan_pct"], 1.85)
+
+    def test_the_target_moves_with_the_open(self):
+        day = {"high": 101.0, "low": 97.4, "close": 99.0}
+        result = dts._plan_result(self.forecast, {"open": 100.5, **day})
+        self.assertEqual(result["plan"], "target")  # 3% below a 100.50 open is 97.485
+        self.assertAlmostEqual(result["plan_target"], 97.485, places=1)
+        self.assertEqual(dts._plan_result(self.forecast, {"open": 100.0, **day})["plan"], "held")  # 97.00 not reached
+
+    def test_plans_without_a_target_ignore_the_low(self):
+        plain = {"reference_close": 100.0, "plan": {"skip_gap": 0.01, "stop_pct": 0.03}}
+        result = dts._plan_result(plain, {"open": 100.0, "high": 101.0, "low": 90.0, "close": 99.0})
+        self.assertEqual(result["plan"], "held")
+        self.assertNotIn("plan_target", result)
+
+    def test_the_scorecard_counts_targets(self):
+        signals = [{"id": f"s{i}", "symbol": f"S{i}", "direction": "SELL", "target_date": "2026-12-23"} for i in range(3)]
+        outcomes = [
+            {"stock_signal_id": "s0", "outcome": "WIN", "realized_r": 1.0, "notes": {"moved": True, "plan": "target", "plan_pct": 2.85}},
+            {"stock_signal_id": "s1", "outcome": "LOSS", "realized_r": -1.0, "notes": {"moved": False, "plan": "stopped", "plan_pct": -3.15}},
+            {"stock_signal_id": "s2", "outcome": "WIN", "realized_r": 0.5, "notes": {"moved": True, "plan": "held", "plan_pct": 0.85}},
+        ]
+
+        class Query:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def __getattr__(self, name):
+                return lambda *args, **kwargs: self
+
+            def execute(self):
+                return type("Response", (), {"data": self.rows})()
+
+        class Client:
+            def table(self, name):
+                return Query(signals if name == dts.SIGNALS_TABLE else outcomes)
+
+        with mock.patch.object(dts, "supabase", Client()):
+            record = dts._live_forecast_record(1)
+        self.assertEqual((record["plan"]["taken"], record["plan"]["targets"], record["plan"]["stopped"]), (3, 1, 1))
+        self.assertAlmostEqual(record["sessions"][0]["plan_avg_pct"], round((2.85 - 3.15 + 0.85) / 3, 3))
+
+
 class ScorecardRefreshTests(unittest.TestCase):
     def test_runs_on_screen_get_the_latest_scorecard(self):
         session = dts._current_session_date().isoformat()

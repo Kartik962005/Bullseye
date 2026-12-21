@@ -126,7 +126,7 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
     """One forecast call as an email card and as plain text.
 
     A sell with the tested plan shows the order to place: entry, the level to
-    skip it at, the stop-loss and the exit. In the evening email (digest) every
+    skip it at, the stop-loss, the target and the exit. In the evening email (digest) every
     other call shows its entry, a stop at the 1-in-10 bad case and its exit, with
     no invented target; the older layout showed the likely range instead.
     """
@@ -157,18 +157,29 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
     against = q10 if buy else q90
     exit_move = f"{_signed_pct(against)} from the open" if (against < 0) == buy else "outside the range"
     trade = forecast.get("plan")
+    target_pct = float((trade or {}).get("target_pct") or 0.0)
     if trade:
         # The tested intraday sell plan, priced from yesterday's close.
         stop_pct = float(trade["stop_pct"])
+        exit_cell = (
+            f"Buy back at {_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%), else by 3:15 PM"
+            if target_pct > 0
+            else "No target; buy back by 3:15 PM"
+        )
         plan = [
             ("Entry", "Sell at the 9:15 AM open"),
             ("Skip if it opens below", _order_price(float(trade["skip_below"]))),
             ("Stop-loss", f"{_order_price(float(trade['stop_price']))} (+{stop_pct * 100:.1f}%)"),
-            ("Target and exit", "No target; buy back by 3:15 PM"),
+            ("Target and exit", exit_cell),
         ]
+        keep = (
+            f"keep the stop {stop_pct * 100:.1f}% above it and the target {target_pct * 100:.1f}% below it"
+            if target_pct > 0
+            else f"keep the stop {stop_pct * 100:.1f}% above it"
+        )
         evidence = (
             f"Yesterday's close {_order_price(float(forecast['reference_close']))}. If you sell at another price, "
-            f"keep the stop {stop_pct * 100:.1f}% above it. {evidence}"
+            f"{keep}. {evidence}"
         ).strip()
     elif digest:
         # No plan was tested for this call, so no profit target is invented: the
@@ -227,7 +238,12 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
         order = (
             "Sell at the 9:15 AM open; skip it if it opens below "
             f"{_order_price(float(trade['skip_below']))}; stop-loss {_order_price(float(trade['stop_price']))} "
-            f"(+{float(trade['stop_pct']) * 100:.1f}%); no target, buy back by 3:15 PM"
+            f"(+{float(trade['stop_pct']) * 100:.1f}%); "
+            + (
+                f"target {_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%), else buy back by 3:15 PM"
+                if target_pct > 0
+                else "no target, buy back by 3:15 PM"
+            )
         )
     elif digest:
         order = "; ".join(f"{name}: {value}" for name, value in plan[:3])
@@ -364,7 +380,7 @@ def build_signal_email(
         "a SELL (intraday only) is one most likely to lag it. Only calls at a strength that held up in testing are sent, "
         "and some will still miss. "
         + (
-            (plan_note or "Each sell comes with the plan it was tested on: entry, a level to skip it at, a stop-loss and the exit.")
+            (plan_note or "Each sell comes with the plan it was tested on: entry, a level to skip it at, a stop-loss, a target and the exit.")
             if has_plan
             else "Moves are measured from the open; the likely range held 8 in 10 outcomes in testing, "
             "and the exit line is its 1-in-10 bad case."
@@ -397,7 +413,7 @@ def build_signal_email(
         f"{escape(empty_note or 'No stock passed the quality filters for this session. On weak days, sending nothing is the honest answer.')}</p>"
     )
     detail = (
-        ("an entry, a stop-loss and an exit" if has_plan else "a likely move from the open and an exit line")
+        ("an entry, a stop-loss, a target and an exit" if has_plan else "a likely move from the open and an exit line")
         if is_forecast
         else "entry, target and stop"
     )
@@ -464,8 +480,9 @@ def _plan_word(call: dict[str, Any]) -> str:
     plan, pct = call.get("plan"), call.get("plan_pct")
     if plan == "skipped":
         return "plan skipped it"
-    if plan in {"held", "stopped"} and isinstance(pct, (int, float)):
-        return f"{'stopped out' if plan == 'stopped' else 'plan'} {_signed_pct(pct / 100)}"
+    if plan in {"held", "stopped", "target"} and isinstance(pct, (int, float)):
+        word = {"stopped": "stopped out", "target": "hit target", "held": "plan"}[plan]
+        return f"{word} {_signed_pct(pct / 100)}"
     return ""
 
 
@@ -524,8 +541,9 @@ def _scorecard(record: dict[str, Any] | None) -> tuple[str, str]:
             )
     plan = record.get("plan") or {}
     if plan.get("taken") and isinstance(plan.get("avg_pct"), (int, float)):
+        targets = f", {plan['targets']} reached the target" if plan.get("targets") else ""
         totals.append(
-            f"following the sell plan, {plan['taken']} trades were taken, {plan.get('stopped', 0)} stopped out and "
+            f"following the sell plan, {plan['taken']} trades were taken, {plan.get('stopped', 0)} stopped out{targets} and "
             f"{plan.get('skipped', 0)} skipped, averaging {_signed_pct(plan['avg_pct'] / 100)} a trade after costs"
         )
     if totals:
@@ -559,6 +577,7 @@ def build_daily_digest_email(
     counts: list[tuple[int, str, int]] = []
     body_html: list[str] = []
     body_text: list[str] = []
+    has_target = False
     for item in sorted(horizons, key=lambda entry: int(entry["horizon"])):
         horizon = int(item["horizon"])
         last = item.get("last_session")
@@ -593,6 +612,7 @@ def build_daily_digest_email(
                 body_html.append(_muted(guide))
                 body_text.append(guide)
             for signal in mine:
+                has_target = has_target or bool((((signal.get("explanation_json") or {}).get("forecast") or {}).get("plan") or {}).get("target_pct"))
                 card_html, card_text = _forecast_card(signal, digest=True)
                 body_html.append(card_html)
                 body_text.append(card_text)
@@ -615,7 +635,8 @@ def build_daily_digest_email(
         subject = f"Bullseye calls for {pretty_date}: {', '.join(parts)}"
         title = f"{total} call{'' if total == 1 else 's'} for {pretty_date}"
         listed_text = ", ".join(parts)
-        preheader = f"{listed_text[0].upper()}{listed_text[1:]}, each with an entry, a stop-loss and an exit. Then how recent calls did."
+        order = "an entry, a stop-loss, a target and an exit" if has_target else "an entry, a stop-loss and an exit"
+        preheader = f"{listed_text[0].upper()}{listed_text[1:]}, each with {order}. Then how recent calls did."
     else:
         subject = f"Bullseye for {pretty_date}: no call passed the bar"
         title = f"No calls for {pretty_date}"
