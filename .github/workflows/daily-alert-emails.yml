@@ -43,6 +43,28 @@ jobs:
               ;;
           esac
 
+          # GitHub often starts scheduled runs hours late. A run that begins after
+          # the email window (last slot 22:45 IST, plus 45 min of grace) has
+          # nothing to send, and the backend has usually gone to sleep by then,
+          # so it would only fail and send a false alarm. Manual runs always go.
+          utc_minutes=$(( 10#$(date -u +%H) * 60 + 10#$(date -u +%M) ))
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] \
+             && { [ "$utc_minutes" -lt 600 ] || [ "$utc_minutes" -gt 1080 ]; }; then
+            echo "::notice::Started at $(date -u +%H:%M) UTC, outside the 15:30-23:30 IST email window (GitHub ran it late). Nothing to do."
+            exit 0
+          fi
+
+          # Render's free tier sleeps after 15 idle minutes and can answer 503
+          # while it wakes. Wake it first and give it up to ~3 minutes.
+          health="${BACKEND_URL%/}/health"
+          for attempt in $(seq 1 12); do
+            code="$(curl --silent --output /dev/null --write-out "%{http_code}" \
+              --connect-timeout 20 --max-time 60 "$health" || echo 000)"
+            echo "Wake-up check ${attempt}: HTTP ${code}"
+            if [ "$code" = "200" ]; then break; fi
+            sleep 15
+          done
+
           endpoint="${BACKEND_URL%/}/api/v1/daily-updates/run-scheduled?wait=1"
           echo "Calling scheduled daily email endpoint: ${endpoint}"
           status_code="$(
