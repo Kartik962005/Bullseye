@@ -14,6 +14,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 
+from app.core.bounded_cache import BoundedCache
 from app.services.daily_signal_engine import (
     build_live_feature_values,
     compute_expected_r,
@@ -25,13 +26,14 @@ from app.services.daily_signal_engine import (
 from app.services.daily_signal_engine.config import RISK_PROFILES
 
 # ── In-memory analysis cache ──────────────────────────────────────────────────
-_analysis_cache: dict = {}
 ANALYSIS_TTL = 3600
+# One entry per stock opened; bounded so the stocks opened over days don't pile up.
+_analysis_cache = BoundedCache(maxsize=300, max_age=ANALYSIS_TTL)
 DETAIL_RISK_PROFILE = os.getenv("DETAIL_ANALYSIS_RISK_PROFILE", "Balanced").title()
 DETAIL_MIN_DIRECTIONAL_EDGE = int(os.getenv("DETAIL_MIN_DIRECTIONAL_EDGE", "2"))
 DETAIL_MIN_CHART_SETUP_QUALITY = float(os.getenv("DETAIL_MIN_CHART_SETUP_QUALITY", "0.60"))
 DETAIL_MIN_EXPECTED_R = float(os.getenv("DETAIL_MIN_EXPECTED_R", "0.08"))
-_sentiment_cache: dict = {}
+_sentiment_cache = BoundedCache(maxsize=300, max_age=ANALYSIS_TTL)
 _sentiment_inflight: dict = {}
 _sentiment_lock = threading.Lock()
 _sentiment_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="news-sentiment")
@@ -358,8 +360,8 @@ def run_analysis(df: pd.DataFrame, ticker: str):
 
     # ── RAM cache check ────────────────────────────────────────────────────────
     now = time.time()
-    if ticker in _analysis_cache and now - _analysis_cache[ticker]['ts'] < ANALYSIS_TTL:
-        cached_entry = _analysis_cache[ticker]
+    cached_entry = _analysis_cache.get(ticker)
+    if cached_entry and now - cached_entry['ts'] < ANALYSIS_TTL:
         if _current_bar is None or cached_entry.get('bar') == _current_bar:
             return cached_entry['result']
         print(f"[Cache] Analysis RAM entry for {ticker} was built on bar {cached_entry.get('bar')}, now {_current_bar} - recomputing.")

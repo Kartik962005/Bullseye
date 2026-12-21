@@ -1,5 +1,6 @@
 import requests
 import yfinance as yf
+from app.core.bounded_cache import BoundedCache
 import pandas as pd
 import time
 import os
@@ -32,16 +33,20 @@ except Exception as e:
     SUPABASE_WRITES_OK = False
 
 # ── In-memory caches (fast, lost on restart) ──────────────────────────────────
-_hist_cache: dict = {}
-_quote_cache: dict = {}
-_chart_cache: dict = {}
-_fundamentals_cache: dict = {}
-_nse_quote_cache: dict = {}
 HIST_TTL  = 3600   # 1 hour
 QUOTE_TTL = 120    # 2 minutes
 CHART_TTL = 3600
 FUNDAMENTALS_TTL = 3600 * 6
 NSE_QUOTE_TTL = 3600
+_hist_cache: dict = {}
+_chart_cache: dict = {}
+# Each is bounded: one entry per stock anyone opened, never emptied, was part of
+# the slow climb to the 512 MB limit. A quote is refreshed after QUOTE_TTL but
+# kept for a day as the fallback when every feed fails.
+_quote_cache = BoundedCache(maxsize=5000, max_age=24 * 3600)
+# A stock's fundamentals carry its statement tables (tens of KB).
+_fundamentals_cache = BoundedCache(maxsize=100, max_age=FUNDAMENTALS_TTL)
+_nse_quote_cache = BoundedCache(maxsize=300, max_age=NSE_QUOTE_TTL)
 # Most price frames held at once. The evening forecasts read 200 stocks and a
 # market-wide scan 150 more; past this the oldest go first.
 HIST_CACHE_LIMIT = 400
@@ -218,7 +223,8 @@ def _normalize_cached_history(df: pd.DataFrame) -> pd.DataFrame:
 # Tickers refreshed from Yahoo after the latest close, by that session's date.
 # Stored history written before this fix could hold a mid-session bar for that
 # day; one refresh after the close replaces it with the final bar.
-_settled_refresh: dict[str, str] = {}
+# Only today's entries matter; one per stock refreshed, a few thousand at most.
+_settled_refresh = BoundedCache(maxsize=5000, max_age=36 * 3600)
 
 
 def _cache_status(df: pd.DataFrame, ticker: str, days: int, source: str) -> tuple[bool, int]:
@@ -379,8 +385,9 @@ def _fetch_yahoo_chart_data(ticker: str, range_key: str = "1y", interval: str = 
 def get_nse_quote_data(ticker: str):
     symbol = _nse_symbol_from_ticker(ticker)
     now = time.time()
-    if symbol in _nse_quote_cache and now - _nse_quote_cache[symbol]["ts"] < NSE_QUOTE_TTL:
-        return _nse_quote_cache[symbol]["data"]
+    cached = _nse_quote_cache.get(symbol)
+    if cached and now - cached["ts"] < NSE_QUOTE_TTL:
+        return cached["data"]
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -553,8 +560,9 @@ def get_snapshot_fundamentals(ticker: str, *, retries: int = 3, backoff: float =
 
 def get_fundamentals_data(ticker: str):
     now = time.time()
-    if ticker in _fundamentals_cache and now - _fundamentals_cache[ticker]["ts"] < FUNDAMENTALS_TTL:
-        return _fundamentals_cache[ticker]["data"]
+    cached = _fundamentals_cache.get(ticker)
+    if cached and now - cached["ts"] < FUNDAMENTALS_TTL:
+        return cached["data"]
 
     stock = yf.Ticker(ticker)
     info = {}
@@ -864,8 +872,9 @@ def get_latest_quotes_batch(tickers: list[str]):
                     results[ticker] = result
 
     for ticker in missing:
-        if ticker not in results and ticker in _quote_cache:
-            results[ticker] = _quote_cache[ticker]["data"]
+        cached = _quote_cache.get(ticker) if ticker not in results else None
+        if cached:
+            results[ticker] = cached["data"]
 
     return results
 

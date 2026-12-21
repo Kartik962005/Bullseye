@@ -34,6 +34,7 @@ import sqlglot
 from sqlglot import expressions as exp
 from sqlglot.executor import execute as sqlglot_execute
 
+from app.core.bounded_cache import BoundedCache
 from app.services import llm_client
 from app.services.relevance_guard import OFF_TOPIC_REPLY, small_talk_reply
 from app.services.stock_snapshot_service import frontend_metric_row, get_snapshot_rows
@@ -482,9 +483,9 @@ def _sql_path(prompt: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
 # request, so a cached plan still reads the latest snapshot; it only saves the
 # LLM call. Groq's free tier allows roughly 60 screener translations a day per
 # model, and most visitors click the same example prompts.
-_PLAN_CACHE: dict[str, tuple[float, dict[str, Any], str | None]] = {}
 _PLAN_TTL = 7 * 24 * 3600
 _PLAN_MAX = 1000
+_PLAN_CACHE = BoundedCache(maxsize=_PLAN_MAX, max_age=_PLAN_TTL)
 
 
 def _plan_key(prompt: str) -> str:
@@ -500,8 +501,6 @@ def _cached_plan(prompt: str, sectors: list[str]) -> tuple[dict[str, Any], str |
 
 
 def _remember_plan(prompt: str, plan: dict[str, Any], provider: str | None) -> None:
-    if len(_PLAN_CACHE) >= _PLAN_MAX:
-        _PLAN_CACHE.pop(next(iter(_PLAN_CACHE)))
     _PLAN_CACHE[_plan_key(prompt)] = (time.time(), dict(plan), provider)
 
 

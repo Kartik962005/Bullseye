@@ -5,6 +5,7 @@ from typing import Any
 import pandas as pd
 import yfinance as yf
 
+from app.core.bounded_cache import BoundedCache
 from app.services.stock_snapshot_service import frontend_metric_row, snapshot_by_ticker
 
 try:
@@ -14,8 +15,10 @@ try:
 except Exception:
     pass
 
-_download_cache: dict[str, dict[str, Any]] = {}
 SCREENER_DOWNLOAD_TTL = 900
+# Each entry is a whole multi-stock yfinance download (megabytes), one per
+# distinct set of stocks and period; unbounded, every screen ever run stayed.
+_download_cache = BoundedCache(maxsize=6, max_age=SCREENER_DOWNLOAD_TTL)
 
 
 def _clean_number(value: Any, fallback: float = 0.0) -> float:

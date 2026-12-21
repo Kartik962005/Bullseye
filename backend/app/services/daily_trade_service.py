@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from app.core.bounded_cache import BoundedCache
 from app.core.supabase_client import supabase
 from app.services.alert_service import _send_email
 from app.services.daily_signal_engine import (
@@ -2433,9 +2434,10 @@ def _load_pending_signals(target_day: str, *, include_evaluated: bool = False) -
     ]
 
 
-_BENCHMARK_CACHE: dict[tuple[str, int, str], float | None] = {}
+# Closed windows only, so entries never go stale; bounded all the same.
+_BENCHMARK_CACHE = BoundedCache(maxsize=1000)
 # Sessions rebuilt from 15-minute bars, by (ticker, day); None when Yahoo has none.
-_INTRADAY_BARS: dict[tuple[str, str], dict[str, Any] | None] = {}
+_INTRADAY_BARS = BoundedCache(maxsize=500)
 # Retail intraday round trip (brokerage, STT, charges, slippage), as in calibrate_publishing.
 _PLAN_COST = 0.0015
 # What a graded forecast keeps in its outcome notes, for the scorecard.
@@ -2470,7 +2472,7 @@ def _session_settled(day: date, now: datetime | None = None) -> bool:
     return day < now.date() or (day == now.date() and _session_complete(now))
 
 
-_INTRADAY_FRAMES: dict[str, tuple[float, pd.DataFrame | None]] = {}
+_INTRADAY_FRAMES = BoundedCache(maxsize=60)  # (fetched_at, a month of 15-minute bars)
 _INTRADAY_DAYS_KEPT = 28   # what a one-month request of 15-minute bars covers
 
 
@@ -2487,8 +2489,10 @@ def _intraday_bar(ticker: str, day: date) -> dict[str, Any] | None:
     trade after the 9:15 auction, matched 45. A call graded this way says so.
     """
     key = (ticker, day.isoformat())
-    if key in _INTRADAY_BARS:
+    try:  # one lookup: another thread's write may evict it between two
         return _INTRADAY_BARS[key]
+    except KeyError:
+        pass
     bar = None
     if (date.today() - day).days <= _INTRADAY_DAYS_KEPT:
         cached = _INTRADAY_FRAMES.get(ticker)
@@ -2502,8 +2506,6 @@ def _intraday_bar(ticker: str, day: date) -> dict[str, Any] | None:
             except Exception as exc:  # noqa: BLE001 - the call simply waits for data
                 print(f"[DailySignals] 15-minute bars unavailable for {ticker}: {exc}")
                 frame = None
-            if len(_INTRADAY_FRAMES) > 60:
-                _INTRADAY_FRAMES.clear()
             _INTRADAY_FRAMES[ticker] = (_time_now(), frame)
         if frame is not None and not frame.empty:
             # NSE's session (9:15 to 15:30 IST) falls on the same date in UTC.
@@ -2513,8 +2515,6 @@ def _intraday_bar(ticker: str, day: date) -> dict[str, Any] | None:
                     "date": pd.Timestamp(day), "open": float(rows["open"].iloc[0]), "high": float(rows["high"].max()),
                     "low": float(rows["low"].min()), "close": float(rows["close"].iloc[-1]), "source": "15m",
                 }
-    if len(_INTRADAY_BARS) > 500:
-        _INTRADAY_BARS.clear()
     _INTRADAY_BARS[key] = bar
     return bar
 
@@ -2557,8 +2557,10 @@ def _benchmark_move(start: date, horizon: int, market: str, history_by_ticker: d
     """Average move of the stocks in the universe over the same window (equal weight).
     A stock missing any session of the window is left out rather than misdated."""
     key = (start.isoformat(), horizon, market)
-    if key in _BENCHMARK_CACHE:
+    try:  # one lookup: another thread's write may evict it between two
         return _BENCHMARK_CACHE[key]
+    except KeyError:
+        pass
     moves: list[float] = []
     for ticker in forecast_engine.universe_tickers():
         bars = _window_bars(ticker, start, horizon, history_by_ticker, fill_gaps=False)
@@ -2845,7 +2847,7 @@ def _refresh_live_records() -> int:
     return updated
 
 
-_LEVELS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_LEVELS_CACHE = BoundedCache(maxsize=300)  # (fetched_at, levels)
 _LEVELS_TTL_SECONDS = 60
 _LEVELS_MAX_SYMBOLS = 12
 
@@ -2895,8 +2897,6 @@ def session_levels(symbols: list[str]) -> dict[str, Any]:
             print(f"[DailySignals] session levels unavailable for {clean}: {exc}")
             data = None
         if data:
-            if len(_LEVELS_CACHE) > 300:
-                _LEVELS_CACHE.clear()
             _LEVELS_CACHE[clean] = (_time_now(), data)
             levels[clean] = data
     return {

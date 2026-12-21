@@ -26,6 +26,8 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from app.core.bounded_cache import BoundedCache
+
 BUCKET = "stock-prices"
 PREFIX = "news"
 _UA = {"User-Agent": "Mozilla/5.0 (compatible; BullseyeResearch/1.0)"}
@@ -39,8 +41,8 @@ _BIG_NEWS = re.compile(
 # Group names shared by several listed companies: the next word is needed too.
 _GROUP_NAMES = {"tata", "bajaj", "adani", "hindustan", "bharat", "indian", "aditya", "godrej", "mahindra", "jindal",
                 "jsw", "max", "sbi", "hero", "hdfc", "icici", "idfc", "bank", "power", "state", "national", "united"}
-_CACHE: dict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = {}
 _CACHE_SECONDS = 3 * 3600
+_CACHE = BoundedCache(maxsize=600, max_age=_CACHE_SECONDS)
 
 
 def company_query(company: str) -> str:
@@ -76,8 +78,6 @@ def headlines(query: str, *, days: int = 1, limit: int = 15, timeout: float = 8.
                         "url": (item.findtext("link") or "").strip() or None, "published": published})
     stories.sort(key=lambda s: s["published"] or "", reverse=True)
     stories = stories[:limit]
-    if len(_CACHE) > 600:
-        _CACHE.clear()
     _CACHE[key] = (time.time(), stories)
     return stories
 
