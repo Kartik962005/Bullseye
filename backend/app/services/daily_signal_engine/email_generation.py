@@ -167,8 +167,8 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
             else "No target; buy back by 3:15 PM"
         )
         plan = [
-            ("Entry", "Sell at the 9:15 AM open"),
-            ("Skip if it opens below", _order_price(float(trade["skip_below"]))),
+            ("Entry", "Limit sell, 9:00 to 9:08 AM"),
+            ("Limit (skip if it opens below)", _order_price(float(trade["skip_below"]))),
             ("Stop-loss", f"{_order_price(float(trade['stop_price']))} (+{stop_pct * 100:.1f}%)"),
             ("Target and exit", exit_cell),
         ]
@@ -236,8 +236,8 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
     )
     if trade:
         order = (
-            "Sell at the 9:15 AM open; skip it if it opens below "
-            f"{_order_price(float(trade['skip_below']))}; stop-loss {_order_price(float(trade['stop_price']))} "
+            f"Limit sell at {_order_price(float(trade['skip_below']))}, 9:00 to 9:08 AM (skip it if it opens lower); "
+            f"stop-loss {_order_price(float(trade['stop_price']))} "
             f"(+{float(trade['stop_pct']) * 100:.1f}%); "
             + (
                 f"target {_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%), else buy back by 3:15 PM"
@@ -380,7 +380,8 @@ def build_signal_email(
         "a SELL (intraday only) is one most likely to lag it. Only calls at a strength that held up in testing are sent, "
         "and some will still miss. "
         + (
-            (plan_note or "Each sell comes with the plan it was tested on: entry, a level to skip it at, a stop-loss, a target and the exit.")
+            f"{_SELL_ORDER_NOTE} "
+            + (plan_note or "Each sell comes with the plan it was tested on: entry, a level to skip it at, a stop-loss, a target and the exit.")
             if has_plan
             else "Moves are measured from the open; the likely range held 8 in 10 outcomes in testing, "
             "and the exit line is its 1-in-10 bad case."
@@ -446,6 +447,17 @@ def build_signal_email(
 
 _HORIZON_TITLE = {1: "Intraday", 3: "3 days", 5: "5 days"}
 _COUNT_WORD = {1: "intraday", 3: "3-day", 5: "5-day"}
+# One order that enters a planned sell exactly as it was tested. NSE sets the
+# official open in the pre-open session, where everything that matches fills at
+# that one price. Since 7 Sep 2026 it takes market orders only until 9:05 AM, and
+# limit orders until entry closes at random between 9:08 and 9:10. A limit at the
+# skip price fills at the open, or stays unfilled if the stock opens lower. The
+# first trade after 9:15 was about 0.1% under the official open (Oct to Dec 2026).
+_SELL_ORDER_NOTE = (
+    "Place each sell as an intraday (MIS) limit order at the limit shown, from 9:00 to 9:08 AM, or the evening before "
+    "as an after-market order if your broker takes them. It fills at the opening price, not at the limit. If the stock "
+    "opens below the limit, skip it: the order stays unfilled, so cancel it at 9:15."
+)
 _SIZING_NOTE = (
     "Size each trade so a stop-out costs at most about 1% of your capital. All of these are shorts on the same "
     "day, so a market-wide rally can stop several at once; if you take them all, risk about 0.5% on each."
@@ -581,9 +593,15 @@ def build_daily_digest_email(
     for item in sorted(horizons, key=lambda entry: int(entry["horizon"])):
         horizon = int(item["horizon"])
         last = item.get("last_session")
+        signals = [s for s in item.get("signals") or [] if (s.get("explanation_json") or {}).get("forecast")]
         if horizon == 1:
             title = f"{_HORIZON_TITLE[1]} · {pretty_date}"
-            window = "Enter at the 9:15 AM open and close out by 3:15 PM, before brokers square off intraday trades."
+            planned = not item.get("withheld") and any(s["explanation_json"]["forecast"].get("plan") for s in signals)
+            window = (
+                f"{_SELL_ORDER_NOTE} Buy back by 3:15 PM, before brokers square off intraday trades."
+                if planned
+                else "Enter at the 9:15 AM open and close out by 3:15 PM, before brokers square off intraday trades."
+            )
         elif last:
             title = f"{_HORIZON_TITLE[horizon]} · {pretty_date} to {_pretty(last)}"
             window = f"Buy at the 9:15 AM open on {pretty_date} and sell at the close on {_pretty(last)}: {horizon} trading sessions."
@@ -596,7 +614,6 @@ def build_daily_digest_email(
             body_html.append(_note_box(str(item["withheld"])))
             body_text.append(str(item["withheld"]))
             continue
-        signals = [s for s in item.get("signals") or [] if (s.get("explanation_json") or {}).get("forecast")]
         notes = item.get("notes") or {}
         captions = item.get("captions") or {}
         sides = ("sell", "buy") if horizon == 1 else ("buy",)

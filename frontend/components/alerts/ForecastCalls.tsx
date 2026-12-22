@@ -386,7 +386,12 @@ function CallCard({
           <span aria-hidden className="text-[color:var(--ink-4)]">·</span>
           <span>{targetPct ? `Else ${exitBy.charAt(0).toLowerCase()}${exitBy.slice(1)}` : exitBy}</span>
         </div>
-        {plan && !live && <div className="text-[11.5px] text-[color:var(--ink-4)]">Skip it if it opens below {orderPrice(plan.skip_below)}</div>}
+        {plan && !live && (
+          <div className="text-[11.5px] text-[color:var(--ink-4)]">
+            Limit sell at <span className="text-[color:var(--ink-2)]">{orderPrice(plan.skip_below)}</span>, 9:00 to 9:08 AM. It fills at the opening price;
+            skip it if it opens lower.
+          </div>
+        )}
         {forecast.news?.big_news && (
           <div className="mt-1 inline-flex rounded-full bg-[color:var(--down)]/10 px-2 py-0.5 font-body text-[10.5px] text-[color:var(--down)]">
             Big news in the last two days: expect a wilder day
@@ -409,17 +414,32 @@ function CallCard({
       {open && (
         <div className="anim-pop border-t border-white/[0.06] px-4 pb-3.5 pt-3 text-[12.5px] leading-5 text-[color:var(--ink-2)]" data-state="open">
           <dl className="divide-y divide-white/[0.05]">
+            {/* NSE's pre-open session, rules from 7 Sep 2026: market orders until 9:05 AM, limit orders until entry closes at random from 9:08. */}
             <PlanRow label="Entry">
-              <span className="text-white">
-                {act} at market at the 9:15 AM open{horizon === 1 ? ', as an intraday (MIS) order' : ''}.
-              </span>{' '}
-              Yesterday&apos;s close was {close}. If your broker takes orders in the 9:00 to 9:08 AM pre-open session, an order there fills at the
-              official opening price, the price this was tested on; a market order after 9:15 can fill a little worse.
+              {plan ? (
+                <>
+                  <span className="text-white">
+                    Limit sell at {orderPrice(plan.skip_below)}, placed from 9:00 to 9:08 AM as an intraday (MIS) order.
+                  </span>{' '}
+                  It fills in the pre-open session at the official opening price, the price this was tested on, not at the limit. If your broker takes
+                  after-market orders for intraday trades, you can place it the evening before. Yesterday&apos;s close was {close}. Selling at market
+                  after 9:15 tends to get a slightly lower price.
+                </>
+              ) : (
+                <>
+                  <span className="text-white">
+                    {act} at market at the 9:15 AM open{horizon === 1 ? ', as an intraday (MIS) order' : ''}.
+                  </span>{' '}
+                  Yesterday&apos;s close was {close}. In the pre-open session, a market order placed from 9:00 to 9:05 AM or a limit order up to 9:08
+                  fills at the official opening price, the price this was tested on.
+                </>
+              )}
             </PlanRow>
             {plan && (
               <PlanRow label="Skip if">
-                It opens below <span className="text-white">{orderPrice(plan.skip_below)}</span>, {pct1(plan.skip_gap)} under that close. Sells that had
-                already fallen that far by the open lost money in testing.
+                It opens below <span className="text-white">{orderPrice(plan.skip_below)}</span>, {pct1(plan.skip_gap)} under that close. The limit order
+                stays unfilled then; cancel it at 9:15, or it could still fill later in the day. Sells that had already fallen that far by the open lost
+                money in testing.
               </PlanRow>
             )}
             <PlanRow label="Stop-loss">

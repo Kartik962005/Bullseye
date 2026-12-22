@@ -270,8 +270,10 @@ class RunTests(unittest.TestCase):
         note = "The sell plan was tested on 3,469 calls."
         subject, text, html = build_signal_email(signal_date="2026-11-05", market="NSE", signals=[signal], unsubscribe_url="u",
                                                  risk_level="Balanced", signal_type="1-day", plan_note=note)
-        for expected in ("Sell at the 9:15 AM open", "₹331.65", "₹347.05 (+3.6%)", "No target; buy back by 3:15 PM", note):
+        for expected in ("Limit sell, 9:00 to 9:08 AM", "₹331.65", "₹347.05 (+3.6%)", "No target; buy back by 3:15 PM", note,
+                         "so cancel it at 9:15"):
             self.assertIn(expected, html)
+        self.assertIn("Limit sell at ₹331.65, 9:00 to 9:08 AM (skip it if it opens lower)", text)
         self.assertIn("stop-loss ₹347.05 (+3.6%)", text)
         self.assertNotIn("Likely move from the open", html)
 
@@ -405,7 +407,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(subject, "Bullseye calls for Fri 06 Nov: 1 intraday sell")
         for expected in ("Intraday · Fri 06 Nov", "3 days · Fri 06 Nov to Wed 11 Nov", "5 days · Fri 06 Nov to Fri 13 Nov",
                          "Sell calls (1)", "Buy calls · none today", "3-day buys are paused", "5-day buys are paused",
-                         "Sell at the 9:15 AM open", "₹347.05 (+3.6%)", "How recent calls did",
+                         "Limit sell, 9:00 to 9:08 AM", "so cancel it at 9:15", "Buy back by 3:15 PM, before brokers",
+                         "₹347.05 (+3.6%)", "How recent calls did",
                          "Thu 05 Nov: 1 of 3 sells fell, the sell plan averaged +0.4% a trade", "stopped out -3.8%",
                          "plan skipped it", "Since Thu 29 Oct: 3 of 5 sells fell (60%)"):
             self.assertIn(expected, html)
@@ -420,6 +423,9 @@ class RunTests(unittest.TestCase):
                                                        horizons=horizons, unsubscribe_url="u")
         self.assertEqual(subject, "Bullseye for Fri 06 Nov: no call passed the bar")
         self.assertIn("Sell calls · none today", html)
+        # With no planned sell there is no limit order to explain.
+        self.assertIn("Enter at the 9:15 AM open", html)
+        self.assertNotIn("limit order", html)
 
 
 if __name__ == "__main__":
