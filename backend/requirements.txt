@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 pydantic
-supabase
+supabase==2.34.3  # pinned: 3.0 is in alpha, and unpinned it would reach the server on the next deploy after its release
 python-dotenv
 slowapi
 ta

@@ -7,7 +7,6 @@ from typing import Iterable
 
 import pandas as pd
 import requests
-from storage3.exceptions import StorageApiError
 
 from app.core.supabase_client import supabase, supabase_key, supabase_url
 
@@ -23,11 +22,26 @@ def _object_path(ticker: str) -> str:
     return f"{PRICE_PREFIX}/{str(ticker).strip()}.parquet"
 
 
-def _is_not_found(exc: StorageApiError) -> bool:
-    status = str(getattr(exc, "status", ""))
-    code = str(getattr(exc, "code", "")).lower()
-    message = str(exc).lower()
-    return status == "404" or "not found" in message or code in {"404", "nosuchkey", "not_found"}
+# Storage answers HTTP 400 for several different things. Only these mean there is no
+# file to read: it was never stored, or its name can't be (the ^ of an index).
+_NO_FILE = {"NoSuchKey", "not_found", "InvalidKey"}
+
+
+def _is_missing(response: requests.Response) -> bool:
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and bool({body.get("code"), body.get("error")} & _NO_FILE)
+
+
+def _key_headers(key: str) -> dict[str, str]:
+    """Supabase's new keys (sb_...) go on the apikey header alone. The legacy ones
+    are JWTs, which storage reads only from Authorization."""
+    headers = {"apikey": key}
+    if not key.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 def _normalize_prices(df: pd.DataFrame | None) -> pd.DataFrame:
@@ -57,15 +71,15 @@ def _download(path: str) -> bytes | None:
 
     The shared supabase client multiplexes every thread over one HTTP/2
     connection, and parallel scans made it drop ("ConnectionTerminated"); each
-    failed read then fell back to a slow Yahoo download. Returns None if the
-    object doesn't exist.
+    failed read then fell back to a slow Yahoo download. Returns None only if
+    the object doesn't exist; anything else that goes wrong raises.
     """
     session = getattr(_thread_local, "session", None)
     if session is None:
         session = requests.Session()
         _thread_local.session = session
     url = f"{supabase_url.rstrip('/')}/storage/v1/object/{BUCKET}/{path}"
-    headers = {"Authorization": f"Bearer {supabase_key}", "apikey": supabase_key}
+    headers = _key_headers(supabase_key)
     for attempt in range(2):
         try:
             response = session.get(url, headers=headers, timeout=15)
@@ -73,11 +87,23 @@ def _download(path: str) -> bytes | None:
             if attempt:
                 raise
             continue
-        if response.status_code in (400, 404):
+        if response.ok:
+            return response.content
+        if response.status_code in (400, 404) and _is_missing(response):
             return None
-        response.raise_for_status()
-        return response.content
+        # Storage doesn't say a key was refused; it says the bucket isn't there.
+        hint = " Is the Supabase key still valid?" if "Bucket not found" in response.text else ""
+        raise RuntimeError(f"HTTP {response.status_code} {response.text[:200]}{hint}")
     return None
+
+
+def _read_stored(ticker: str) -> pd.DataFrame | None:
+    """The stored prices, or None if there are none. Raises if they can't be read."""
+    payload = _download(_object_path(ticker))
+    if payload is None:
+        return None
+    df = _normalize_prices(pd.read_parquet(BytesIO(payload), engine="pyarrow"))
+    return None if df.empty else df
 
 
 def read_prices(ticker: str) -> pd.DataFrame | None:
@@ -85,21 +111,8 @@ def read_prices(ticker: str) -> pd.DataFrame | None:
         print("[PriceStore] Supabase client unavailable; check SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY/SUPABASE_KEY.")
         return None
 
-    path = _object_path(ticker)
     try:
-        payload = _download(path)
-        if payload is None:
-            return None
-        df = pd.read_parquet(BytesIO(payload), engine="pyarrow")
-        df = _normalize_prices(df)
-        if df.empty:
-            return None
-        return df
-    except StorageApiError as exc:
-        if _is_not_found(exc):
-            return None
-        print(f"[PriceStore] Storage read failed for {ticker}: {exc}")
-        return None
+        return _read_stored(ticker)
     except Exception as exc:
         print(f"[PriceStore] Storage read failed for {ticker}: {exc}")
         return None
@@ -132,8 +145,14 @@ def write_prices(ticker: str, df: pd.DataFrame) -> None:
         return
 
     try:
-        existing = read_prices(ticker)
-        if existing is not None and not existing.empty:
+        existing = _read_stored(ticker)
+    except Exception as exc:
+        # Saving now would replace the whole stored history with just these rows.
+        print(f"[PriceStore] Storage write skipped for {ticker}; its stored prices could not be read: {exc}")
+        return
+
+    try:
+        if existing is not None:
             merged = pd.concat([existing, incoming], ignore_index=True)
             merged = _normalize_prices(merged)
         else:
