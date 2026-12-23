@@ -77,6 +77,115 @@ class ForecastFrameTests(unittest.TestCase):
         self.assertLessEqual(len(trimmed), 6 * dts._FORECAST_LIVE_ROWS)
 
 
+PRICES = ["open", "high", "low", "close"]
+
+
+class PriceBreakTests(unittest.TestCase):
+    """A demerger, bonus or split Yahoo leaves unadjusted must not pass for a crash."""
+
+    def setUp(self):
+        self.frames = {f"S{i}.NS": synthetic_prices(seed=i) for i in range(6)}
+        self.index = synthetic_prices(seed=99)
+
+    def demerged(self, breaks):
+        """S1 with its true history, and as Yahoo shows it: {sessions ago: what a share is worth after / before}."""
+        true = self.frames["S1.NS"].copy()
+        for ago in breaks:  # each opens where it last closed, so the true history is known exactly
+            i = len(true) - ago
+            true.loc[i, "open"] = true.loc[i - 1, "close"]
+            true.loc[i, "high"] = true.loc[i, PRICES].max()
+            true.loc[i, "low"] = true.loc[i, PRICES].min()
+        seen = true.copy()
+        for ago, worth in breaks.items():
+            seen.loc[seen.index[-ago:], PRICES] *= worth
+        return true, seen
+
+    def latest(self, stock):
+        df = fc.forecast_frame({**self.frames, "S1.NS": stock}, self.index)
+        return df[df["date"] == df["date"].max()].set_index("ticker")
+
+    def test_an_unadjusted_demerger_gives_the_features_of_the_true_history(self):
+        for breaks in ({100: 0.37}, {100: 0.37, 200: 1.5}):
+            with self.subTest(breaks=breaks):
+                true, seen = self.demerged(breaks)
+                want, got = self.latest(true), self.latest(seen)
+                # Every stock, as the ranks and sector averages compare them.
+                pd.testing.assert_frame_equal(got[fc.FORECAST_FEATURES], want[fc.FORECAST_FEATURES], check_exact=False, rtol=1e-9)
+                self.assertEqual(fc.context_notes(got.loc["S1.NS"]), fc.context_notes(want.loc["S1.NS"]))
+                self.assertEqual(got.loc["S1.NS", "anomaly"], 0.0)
+                # What the app prints comes from the latest price, which stays as it is.
+                self.assertEqual(got.loc["S1.NS", "close"], seen["close"].iloc[-1])
+
+    def test_a_real_crash_is_left_alone_and_still_skipped_for_60_sessions(self):
+        crash = self.frames["S1.NS"].copy()
+        i = len(crash) - 80
+        before = crash.loc[i - 1, "close"]
+        crash.loc[i:, PRICES] *= 0.7 * before / crash.loc[i, "close"]
+        # Opens 8% down and loses the rest during the day.
+        crash.loc[i, ["open", "high"]] = before * 0.92
+        crash.loc[i, "low"] = crash.loc[i, "close"]
+        df = fc.forecast_frame({**self.frames, "S1.NS": crash}, self.index)
+        stock = df[df["ticker"] == "S1.NS"].reset_index(drop=True)
+        day = stock.index[stock["date"] == crash.loc[i, "date"].strftime("%Y-%m-%d")][0]
+        self.assertEqual(stock.loc[day - 1:day + 60, "anomaly"].tolist(), [0.0] + [1.0] * 60 + [0.0])
+        self.assertAlmostEqual(stock["dist_52w_high"].iloc[-1], crash["close"].iloc[-1] / crash["high"].iloc[-250:].max() - 1, places=12)
+
+    def test_gaps_that_trading_can_explain_are_left_alone(self):
+        i = 260
+
+        def shifted(open_, close):
+            """The stock from bar i on, opening and closing that day at these multiples of its last close."""
+            f = self.frames["S1.NS"].copy()
+            before = f.loc[i - 1, "close"]
+            f.loc[i:, PRICES] *= close * before / f.loc[i, "close"]
+            f.loc[i, "open"] = open_ * before
+            f.loc[i, "high"], f.loc[i, "low"] = f.loc[i, PRICES].max(), f.loc[i, PRICES].min()
+            return f
+
+        repeated = shifted(1.222, 1.25)  # IRFC, 16 Jan 2024: Yahoo has no trades for the 15th
+        repeated.loc[i - 1, PRICES] = repeated.loc[i - 2, "close"]
+        repeated.loc[i - 1, "volume"] = 0
+        repeated.loc[i:, PRICES] *= repeated.loc[i - 1, "close"] * 1.222 / repeated.loc[i, "open"]
+        cases = {
+            "opens on its 20% limit and stays there": shifted(0.79999997, 0.8),
+            "a stray opening print": shifted(0.6, 0.97),
+            "a session missing from the data": shifted(0.7, 0.71).drop(index=i - 1),  # CGPOWER, 14 Feb 2019
+            "a repeated price with no volume": repeated,
+        }
+        for name, stock in cases.items():
+            with self.subTest(name):
+                raw = fc._clean_raw(stock)
+                gap = (raw["open"] / raw["close"].shift(1) - 1).abs().max()
+                self.assertGreater(gap, 0.2)
+                self.assertIs(fc._rescale_history(raw), raw)
+
+    def test_a_stock_without_jumps_keeps_exactly_the_same_features(self):
+        with unittest.mock.patch.object(fc, "_rescale_history", side_effect=lambda raw: raw):
+            before = fc.forecast_frame(self.frames, self.index)
+        pd.testing.assert_frame_equal(fc.forecast_frame(self.frames, self.index), before, check_exact=True)
+        # Nor does a peer's demerger touch what is measured on the stock alone.
+        after = fc.forecast_frame({**self.frames, "S1.NS": self.demerged({100: 0.37})[1]}, self.index)
+        own = ["date", "close", "anomaly", *fc.STOCK_BASE]
+        pd.testing.assert_frame_equal(after.loc[after["ticker"] == "S0.NS", own].reset_index(drop=True),
+                                      before.loc[before["ticker"] == "S0.NS", own].reset_index(drop=True), check_exact=True)
+
+    def test_a_demerger_later_today_does_not_move_the_close_calls_are_priced_from(self):
+        def with_today(frame, worth):
+            today = frame.iloc[[-1]].assign(date=frame["date"].iloc[-1] + pd.offsets.BDay(1))
+            today[PRICES] = frame["close"].iloc[-1] * worth
+            return pd.concat([frame, today], ignore_index=True)
+
+        live = {t: with_today(f, 0.37 if t == "S1.NS" else 1.0) for t, f in self.frames.items()}
+        run_day = self.index["date"].iloc[-1]
+        with unittest.mock.patch.object(dts.forecast_engine, "universe_tickers", return_value=list(live)), \
+             unittest.mock.patch.object(dts, "fetch_price_history", side_effect=lambda t, days: live.get(t, self.index)), \
+             unittest.mock.patch.object(dts, "_FORECAST_INPUT_CACHE", {}), \
+             unittest.mock.patch.object(dts, "supabase", None):
+            rows = dts._latest_forecast_rows(run_day.date()).set_index("ticker")
+        self.assertEqual(set(rows["date"]), {run_day.strftime("%Y-%m-%d")})
+        self.assertEqual(rows["close"].to_dict(), {t: f["close"].iloc[-1] for t, f in self.frames.items()})
+
+
 class SelectionTests(unittest.TestCase):
     def predictions(self):
         return pd.DataFrame({

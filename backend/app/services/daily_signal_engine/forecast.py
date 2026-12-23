@@ -42,6 +42,12 @@ ARTIFACT_DIR = Path(__file__).resolve().parent / "artifacts"
 UNIVERSE_CSV = DATA_DIR / "forecast_universe.csv"
 # Bars needed before a stock's features are complete (200-day average, 52-week high).
 MIN_HISTORY_BARS = 270
+# NSE's price limits keep an opening price within 20% of the last close. In its
+# official prices since 2010 (2 million stock-days) only corporate actions, first
+# listings and 16 others, mostly fund units and stray prints, went past that. The
+# extra 0.05 points are for rounding: VBL's limit-down open on 23 Mar 2020 reads
+# as -20.0000028%.
+MAX_OPEN_GAP = 0.2005
 
 # Per-stock state.
 STOCK_BASE = [
@@ -111,11 +117,55 @@ def _clean_raw(raw: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values("date").drop_duplicates("day", keep="last").drop(columns="day").reset_index(drop=True)
 
 
+def _price_jumps(raw: pd.DataFrame) -> pd.Series:
+    """Bars that moved so far that the stock is skipped for a while: almost always a
+    corporate action or a data error, sometimes a real crash."""
+    close = raw["close"].astype(float)
+    return (close.pct_change().abs() > 0.25) | ((raw["open"] / close.shift(1) - 1).abs() > 0.2)
+
+
+def _rescale_history(raw: pd.DataFrame) -> pd.DataFrame:
+    """Put prices from before a demerger, bonus or split on the scale of those after it.
+
+    Yahoo leaves demergers unadjusted, and carries some bonus issues back only to
+    1 January of their year. The 52-week high and the 200-day average then mix two
+    price levels for about a year, long after the 60-session skip: Vedanta, demerged
+    on 30 Apr 2026, still read "72% below its 52-week high" that December and topped
+    the sell list for it.
+
+    A bar starts a new scale when it opens further from the last close than trading
+    can take it (MAX_OPEN_GAP) and closes nearer to that open than to the old price.
+    That leaves alone a crash during the day, a limit-down open and a stray opening
+    print. A session Yahoo is missing shows as a repeated price with no volume, or
+    as no bar at all, so the limit grows with each weekday since the stock last traded.
+
+    Earlier prices are multiplied by open / last close and volumes divided by it.
+    The latest bars never change, so neither does any price the app shows.
+    """
+    open_, close = raw["open"].astype(float), raw["close"].astype(float)
+    last = close.shift(1)
+    day = raw["date"].dt.normalize()
+    traded = day.where(raw["volume"] > 0).ffill().shift(1).fillna(day)
+    weekdays = np.busday_count(traded.to_numpy("datetime64[D]"), day.to_numpy("datetime64[D]")).clip(min=1)
+    step = open_ / last
+    beyond = (step > (1 + MAX_OPEN_GAP) ** weekdays) | (step < (1 - MAX_OPEN_GAP) ** weekdays)
+    stayed = (close - open_).abs() < (close - last).abs()
+    breaks = beyond & stayed & (open_ > 0) & (last > 0)
+    if not breaks.any():
+        return raw
+    # Each bar is scaled by every break after it.
+    scale = step.where(breaks, 1.0)[::-1].cumprod()[::-1].shift(-1, fill_value=1.0)
+    prices = {name: raw[name] * scale for name in ("open", "high", "low", "close")}
+    return raw.assign(**prices, volume=raw["volume"] / scale)
+
+
 def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
     raw = _clean_raw(raw)
     if len(raw) < MIN_HISTORY_BARS:
         return pd.DataFrame()
-    feats = build_feature_frame(raw)
+    # Found on the prices as they came: rescaling removes the jump itself.
+    raw["jump"] = _price_jumps(raw)
+    feats = build_feature_frame(_rescale_history(raw))
     if feats.empty:
         return feats
     f = feats.sort_values("date").reset_index(drop=True)
@@ -123,7 +173,6 @@ def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
     volume = f["volume"].astype(float)
     daily = close.pct_change()
     gap = f["open"] / close.shift(1) - 1
-    jump = (daily.abs() > 0.25) | (gap.abs() > 0.2)
     vol20 = daily.rolling(20).std()
     vol60 = daily.rolling(60).std()
     return pd.DataFrame({
@@ -161,9 +210,8 @@ def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
         "dist_52w_low": close / f["low"].rolling(250, min_periods=200).min() - 1,
         "above_ema50": (close > f["ema50"]).astype(float),
         "above_ema20": (close > f["ema20"]).astype(float),
-        # A price jump this large is almost always a corporate action or a data
-        # error; the stock is skipped for 60 sessions after one.
-        "anomaly": jump.astype(float).rolling(60, min_periods=1).max(),
+        # The stock is skipped for 60 sessions after a price jump.
+        "anomaly": f["jump"].astype(float).rolling(60, min_periods=1).max(),
         "_ret21": close / close.shift(20) - 1,
     })
 

@@ -1209,7 +1209,7 @@ _FORECAST_HISTORY_DAYS = 560
 # memory on the small server; the latest row's features are unchanged.
 _FORECAST_BARS = 340
 # Rows per stock kept after its indicators are built: the last completed
-# session, the one before it (breadth change) and today's unfinished bar.
+# session and the one before it (breadth change), with room to spare.
 _FORECAST_LIVE_ROWS = 5
 
 
@@ -1291,21 +1291,20 @@ def _latest_forecast_rows(run_day: date) -> pd.DataFrame:
     if not _heavy_job_allowed("forecast_build"):
         raise RuntimeError("The last forecast build stopped with the server; it is tried again after a pause.")
     with _heavy_job("forecast_build"):
+        # Never a bar newer than the last completed session: during market hours
+        # the price feed carries today's unfinished bar, and a stock that demerges
+        # today would have the close its call is priced from rescaled to it.
         frames: dict[str, pd.DataFrame] = {}
         for ticker in forecast_engine.universe_tickers():
             frame = fetch_price_history(ticker, days=_FORECAST_HISTORY_DAYS)
             if frame is not None and not frame.empty:
-                frames[ticker] = frame.tail(_FORECAST_BARS).reset_index(drop=True)
+                frames[ticker] = frame[frame["date"].dt.date <= run_day].tail(_FORECAST_BARS).reset_index(drop=True)
         index = fetch_price_history(MARKET_INDEX.get(DEFAULT_MARKET, "^NSEI"), days=_FORECAST_HISTORY_DAYS).tail(_FORECAST_BARS)
         rows = forecast_engine.forecast_frame(frames, index, keep_last=_FORECAST_LIVE_ROWS)
         del frames
         if not rows.empty:
-            # Never a bar newer than the last completed session: during market hours
-            # the price feed carries today's unfinished bar.
-            settled = rows[rows["date"] <= key]
-            rows = settled[settled["date"] == settled["date"].max()].copy() if not settled.empty else settled
-            # Skip stocks with a recent corporate action or data jump.
-            rows = rows[rows["anomaly"] <= 0].reset_index(drop=True)
+            # The last session's row, without stocks that had a recent corporate action or data jump.
+            rows = rows[(rows["date"] == rows["date"].max()) & (rows["anomaly"] <= 0)].reset_index(drop=True)
     _release_memory()
     _FORECAST_INPUT_CACHE.clear()
     _FORECAST_INPUT_CACHE[key] = {"at": datetime.now(timezone.utc), "rows": rows}
