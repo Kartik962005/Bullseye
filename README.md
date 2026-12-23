@@ -41,10 +41,11 @@ The cache must contain the most recent *completed trading session* or it
 refetches; anything staler produced signals priced days out of date.
 
 **Scheduling does not rely on a long-lived process.** Render's free tier sleeps,
-which kills in-process loops, so GitHub Actions drives everything externally
-(see `.github/workflows/`). `POST /api/v1/daily-updates/run-scheduled` is a
-single idempotent tick: it sends due emails *and* records the previous day's
-outcomes, deduplicated per user per day.
+which kills in-process loops, so Supabase Cron keeps the server awake and starts
+the evening run from outside (see `database/supabase_cron.sql`).
+`POST /api/v1/daily-updates/run-scheduled` is a single idempotent tick: it sends
+due emails *and* records the previous day's outcomes, deduplicated per user per
+day.
 
 ### Repository layout
 
@@ -190,21 +191,33 @@ cd backend && python -m unittest discover -s tests -v
 
 ## Scheduled jobs
 
-`.github/workflows/` — all three need repo secrets `BACKEND_URL` and
-`ALERT_ADMIN_KEY`, and `ALERT_ADMIN_KEY` must match the backend's env var
-exactly. A mismatch is the usual reason emails silently stop.
+Supabase Cron is the main scheduler. `database/supabase_cron.sql` sets it up; the
+steps are at the top of that file.
+
+| Supabase job | Schedule (IST) | Purpose |
+| --- | --- | --- |
+| `bullseye-keep-awake` | every 10 min, 06:30–01:20 | stop the free-tier host sleeping |
+| `bullseye-daily-tick` | every 10 min, 15:35–23:25, weekdays | grade the day, build the next calls, send due emails |
+
+GitHub Actions (`.github/workflows/`) builds the snapshot and backs up the rest.
+Its scheduled runs start hours late or not at all, so nothing should depend on
+their timing.
 
 | Workflow | Schedule | Purpose |
 | --- | --- | --- |
-| `daily-alert-emails.yml` | every 15 min after close, weekdays | send due emails + record outcomes |
 | `daily-snapshot.yml` | weekdays, 17:00 IST | rebuild `stock_snapshot`, then run saved strategy alerts |
-| `keep-alive.yml` | every 10 min | stop the free-tier host sleeping |
+| `daily-alert-emails.yml` | every 15 min after close, weekdays | backup for `bullseye-daily-tick` |
+| `keep-alive.yml` | every 10 min | backup for `bullseye-keep-awake` |
+
+The evening calls send `ALERT_ADMIN_KEY`, which must match the backend's env var
+exactly. A mismatch is the usual reason emails silently stop.
 
 ## Deploying
 
 Frontend on Vercel, backend on Render, both from `main`. Set the backend env
 vars on the host (never commit them), and remember `ALERT_ADMIN_KEY` lives in
-three places: backend env, host env, and GitHub secrets.
+four places: backend env, host env, GitHub secrets, and the Supabase Vault (as
+`bullseye_admin_key`).
 
 `docs/FIXES_AND_DEPLOY.md` has the full checklist and the honest performance
 numbers.

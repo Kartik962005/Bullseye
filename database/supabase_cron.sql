@@ -1,75 +1,96 @@
--- Bullseye scheduler, run by Supabase itself (free on every plan).
+-- Bullseye scheduler: two jobs run by Supabase itself (free on every plan).
 --
--- Why: GitHub's free scheduled workflows are throttled. "Every 10 minutes"
--- actually ran hours apart, so the Render backend fell asleep and the evening
--- picks and emails went out late or not at all. Supabase Cron (pg_cron) fires
--- on time, and pg_net makes the HTTP calls.
+-- Why: Render's free server falls asleep after 15 minutes without a request,
+-- and a sleeping server grades nothing, builds nothing and emails nobody.
+-- GitHub's free schedules can't prevent that: "every 10 minutes" runs about
+-- five times a day. Supabase Cron (pg_cron) fires on time, and pg_net makes the
+-- HTTP calls.
 --
--- What it does:
---   1. Pings the backend every 10 minutes so Render's free instance never
---      sleeps. One always-on service uses about 744 of the 750 free instance
---      hours Render gives each month.
---   2. Every 10 minutes from 15:30 to 23:30 IST on weekdays, calls the
---      scheduled tick: it builds the next session's picks once after the
---      close, sends emails that are due, and records outcomes. The call
---      returns at once and the work continues on the server.
+--   bullseye-keep-awake   Every 10 minutes from 06:30 to 01:20 IST, every day.
+--                         While awake, the server does its evening work by
+--                         itself, checking every minute.
+--   bullseye-daily-tick   Every 10 minutes from 15:35 to 23:25 IST, Monday to
+--                         Friday, halfway between the pings. Starts the same
+--                         work from outside, in case the server's own loop has
+--                         stopped. It only does what is still to be done.
 --
--- How to run it (once):
---   1. Supabase dashboard -> Integrations -> enable "Cron" (pg_cron) and
---      "pg_net" if they are not already on.
---   2. Open the SQL editor, paste this whole file, and replace the two
---      placeholders in step A with your Render URL and ALERT_ADMIN_KEY.
---      The key is stored in Supabase Vault, not in this file or the repo.
---   3. Run it. Re-running is safe: jobs are replaced, not duplicated.
+-- Why it sleeps at night: Render gives 750 free hours a month and, once they
+-- are used up, suspends the server until the 1st. Never sleeping takes 744 in a
+-- 31-day month; this schedule takes about 590. The server also starts fresh
+-- each morning, with its memory cleared.
+--
+-- How to set it up (once):
+--   1. Save the admin key in the Vault: Supabase dashboard -> Integrations ->
+--      Vault -> Secrets -> Add new secret. Name: bullseye_admin_key. Secret:
+--      the value of ALERT_ADMIN_KEY from Render's environment settings.
+--      Don't type the key into the SQL editor: the editor keeps what you run,
+--      and the database logs every script that turns on an extension.
+--   2. Paste this whole file into the SQL editor and run it. There is nothing
+--      to fill in. Running it again is safe: a job with the same name is
+--      replaced. If anything fails, nothing is changed.
+--
+-- If ALERT_ADMIN_KEY ever changes, edit the Vault secret too. The jobs read it
+-- on every call.
 
-create extension if not exists pg_cron;
-create extension if not exists pg_net;
-
--- ── A. Secrets (edit the two values, then run) ─────────────────────────────
+-- Stop here if step 1 is missing, or a space or line break came along with the key.
 do $$
 begin
-  delete from vault.secrets where name in ('bullseye_backend_url', 'bullseye_admin_key');
-  perform vault.create_secret('https://YOUR-SERVICE.onrender.com', 'bullseye_backend_url');
-  perform vault.create_secret('PASTE_YOUR_ALERT_ADMIN_KEY_HERE', 'bullseye_admin_key');
+  if not exists (
+    select 1
+    from vault.decrypted_secrets
+    where name = 'bullseye_admin_key'
+      and decrypted_secret <> ''
+      and decrypted_secret = btrim(decrypted_secret, E' \t\r\n')
+  ) then
+    raise exception 'Nothing was changed. First save the admin key in the Vault as bullseye_admin_key, with no space or line break around it.';
+  end if;
 end $$;
 
--- ── B. Jobs ────────────────────────────────────────────────────────────────
-select cron.unschedule(jobid)
-from cron.job
-where jobname in ('bullseye-keep-awake', 'bullseye-daily-tick');
+create extension if not exists pg_cron with schema pg_catalog;
+create extension if not exists pg_net with schema extensions;
 
--- Every 10 minutes, all day.
+-- 01:00-19:50 UTC = 06:30-01:20 IST. Waking the server takes about a minute, so
+-- the first call of the morning gets two.
 select cron.schedule(
   'bullseye-keep-awake',
-  '*/10 * * * *',
+  '*/10 1-19 * * *',
   $$
   select net.http_get(
-    url := (select decrypted_secret from vault.decrypted_secrets where name = 'bullseye_backend_url') || '/health',
-    timeout_milliseconds := 60000
+    url := 'https://ai-trading-backend-jhcl.onrender.com/health',
+    timeout_milliseconds := 120000
   );
   $$
 );
 
--- Every 10 minutes, 10:00-17:50 UTC (15:30-23:20 IST), Monday to Friday.
+-- 10:05-17:55 UTC = 15:35-23:25 IST, Monday to Friday. The server answers at
+-- once and carries on in the background.
 select cron.schedule(
   'bullseye-daily-tick',
-  '*/10 10-17 * * 1-5',
+  '5-59/10 10-17 * * 1-5',
   $$
   select net.http_post(
-    url := (select decrypted_secret from vault.decrypted_secrets where name = 'bullseye_backend_url')
-           || '/api/v1/daily-updates/run-scheduled',
+    url := 'https://ai-trading-backend-jhcl.onrender.com/api/v1/daily-updates/run-scheduled',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-alert-admin-key', (select decrypted_secret from vault.decrypted_secrets where name = 'bullseye_admin_key')
     ),
     body := '{}'::jsonb,
-    timeout_milliseconds := 60000
+    timeout_milliseconds := 120000
   );
   $$
 );
 
--- ── C. Check it is working (run these any time) ────────────────────────────
--- select jobname, schedule, active from cron.job where jobname like 'bullseye-%';
--- select status, return_message, start_time from cron.job_run_details
---   order by start_time desc limit 20;
--- select status_code, created from net._http_response order by created desc limit 20;
+-- Both jobs should be listed, with active = true.
+select jobname, schedule, active from cron.job where jobname like 'bullseye-%' order by jobname;
+
+-- ── Checks (run any time, one at a time) ───────────────────────────────────
+-- What the server answered, kept for 6 hours. 200 is good; 403 means the key in
+-- the Vault is not the one Render has.
+--   select created, status_code, timed_out, error_msg, left(content, 60) as answer
+--   from net._http_response order by created desc limit 20;
+--
+-- Run the evening job once now, exactly as scheduled:
+--   do $$ begin execute (select command from cron.job where jobname = 'bullseye-daily-tick'); end $$;
+--
+-- Turn both off:
+--   select cron.unschedule('bullseye-keep-awake'), cron.unschedule('bullseye-daily-tick');
