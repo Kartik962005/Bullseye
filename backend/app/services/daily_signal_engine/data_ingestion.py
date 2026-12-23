@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import math
 import os
@@ -93,9 +93,10 @@ def _mock_prices_allowed() -> bool:
     return os.getenv("ALLOW_MOCK_PRICES", "").strip().lower() in {"1", "true", "yes"}
 
 
-def fetch_price_history(ticker: str, days: int = 320) -> pd.DataFrame:
+def fetch_price_history(ticker: str, days: int = 320, *, needs: date | None = None) -> pd.DataFrame:
+    """A stock's daily bars. `needs`: a closed session they must reach if Yahoo has it."""
     try:
-        frame = _normalize_frame(get_historical_data(ticker, days=days))
+        frame = _normalize_frame(get_historical_data(ticker, days=days, needs=needs))
     except Exception as exc:  # noqa: BLE001 - degrade safely, never fabricate
         print(f"[DataIngestion] price fetch failed for {ticker}: {exc}")
         frame = _normalize_frame(None)

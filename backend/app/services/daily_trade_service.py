@@ -59,6 +59,7 @@ from app.services.daily_signal_engine.config import (
     signal_type_for_horizon,
 )
 from app.services import news_service
+from app.services.data_service import had_no_session
 from app.services.daily_signal_engine.data_ingestion import fetch_price_history, get_symbol_metadata
 from app.services.daily_signal_engine import forecast as forecast_engine
 from app.services.daily_signal_engine import market_calendar
@@ -1094,6 +1095,11 @@ def run_daily_prediction(
     # A run made by an older engine (or an older publishing rule) is replaced.
     if existing_run and not str(existing_run.get("model_version") or "").startswith(f"{FORECAST_VERSION}-h"):
         existing_run = None
+    # So is one made from less than half the market (stored before _MIN_COVERAGE).
+    if existing_run and existing_run.get("status") == "completed" and (
+        int(existing_run.get("filtered_count") or 0) < int(existing_run.get("universe_size") or 0) / 2
+    ):
+        existing_run = None
     signals = _load_signals_for_run(existing_run["id"]) if existing_run and not force else []
     # A run stored without all of its calls (an interrupted save) is rebuilt.
     if existing_run and not force and len(signals) < int(existing_run.get("selected_count") or 0):
@@ -1211,6 +1217,13 @@ _FORECAST_BARS = 340
 # Rows per stock kept after its indicators are built: the last completed
 # session and the one before it (breadth change), with room to spare.
 _FORECAST_LIVE_ROWS = 5
+# Ranks, sector strength and market breadth compare each stock with all the
+# others, so calls made while most closing prices are missing are wrong, not just
+# few: 6 of the 33 lists from 5 Nov to 23 Dec 2026 came from 9 to 13 stocks. A
+# normal evening has more than 190 of the 200.
+_MIN_COVERAGE = 0.8
+# This many stocks show whether there was a session at all, before the rest are asked.
+_FIRST_LOOK = 20
 
 
 def _release_memory() -> None:
@@ -1276,6 +1289,22 @@ def _heavy_job(job: str):
         _log_audit("job_finished", "scheduled_job", {}, entity_id=job)
 
 
+def _newest_session(frames: dict[str, pd.DataFrame], index: pd.DataFrame, run_day: date) -> date | None:
+    """The session the newest closes are from: run_day, or the one before it when the
+    exchange was shut and the calendar does not know. None while Yahoo has not told."""
+    if not frames:
+        return None
+    bars = pd.concat([frame[["date", "volume"]].tail(5) for frame in frames.values()], ignore_index=True)
+    newest = bars.loc[bars["volume"] > 0, "date"].max().date()
+    if newest == run_day:
+        return run_day
+    if (index["date"].dt.date == run_day).any():
+        return None  # it was open: only the stocks' prices are missing (18 Mar 2025)
+    # Shut at short notice, Yahoo repeats the last price with no volume (15 Jan 2026).
+    repeated = bool((bars["date"].dt.date == run_day).any())
+    return newest if repeated or had_no_session(run_day) else None
+
+
 def _latest_forecast_rows(run_day: date) -> pd.DataFrame:
     """Features for the last completed session, built once per evening.
 
@@ -1283,11 +1312,20 @@ def _latest_forecast_rows(run_day: date) -> pd.DataFrame:
     (fetching 200 histories and building features) runs once, not nine times,
     and the raw prices are released straight after. On a small shared server
     that is the difference between a few seconds of work and minutes of it.
+
+    Raises while too few stocks have that session's closing price: no list is
+    stored then, and a later tick asks for the missing prices again.
     """
     key = run_day.isoformat()
     cached = _FORECAST_INPUT_CACHE.get(key)
-    if cached is not None and (datetime.now(timezone.utc) - cached["at"]).total_seconds() < _UNIVERSE_TTL_SECONDS:
-        return cached["rows"]
+    if cached is not None:
+        age = (datetime.now(timezone.utc) - cached["at"]).total_seconds()
+        # Remembered until the build is tried again, so the other horizons and
+        # risk levels fail at once instead of fetching everything anew.
+        if cached["error"] and age < _PREPARE_RETRY_SECONDS:
+            raise RuntimeError(cached["error"])
+        if not cached["error"] and age < _UNIVERSE_TTL_SECONDS:
+            return cached["rows"]
     if not _heavy_job_allowed("forecast_build"):
         raise RuntimeError("The last forecast build stopped with the server; it is tried again after a pause.")
     with _heavy_job("forecast_build"):
@@ -1295,19 +1333,33 @@ def _latest_forecast_rows(run_day: date) -> pd.DataFrame:
         # the price feed carries today's unfinished bar, and a stock that demerges
         # today would have the close its call is priced from rescaled to it.
         frames: dict[str, pd.DataFrame] = {}
-        for ticker in forecast_engine.universe_tickers():
-            frame = fetch_price_history(ticker, days=_FORECAST_HISTORY_DAYS)
+        tickers = forecast_engine.universe_tickers()
+        index = fetch_price_history(MARKET_INDEX.get(DEFAULT_MARKET, "^NSEI"), days=_FORECAST_HISTORY_DAYS, needs=run_day).tail(_FORECAST_BARS)
+        session: date | None = run_day
+        for asked, ticker in enumerate(tickers, 1):
+            frame = fetch_price_history(ticker, days=_FORECAST_HISTORY_DAYS, needs=session)
             if frame is not None and not frame.empty:
                 frames[ticker] = frame[frame["date"].dt.date <= run_day].tail(_FORECAST_BARS).reset_index(drop=True)
-        index = fetch_price_history(MARKET_INDEX.get(DEFAULT_MARKET, "^NSEI"), days=_FORECAST_HISTORY_DAYS).tail(_FORECAST_BARS)
+            if asked == _FIRST_LOOK:
+                session = _newest_session(frames, index, run_day)
+                if session is None:
+                    break  # Yahoo is not answering, or late: asked again later
         rows = forecast_engine.forecast_frame(frames, index, keep_last=_FORECAST_LIVE_ROWS)
         del frames
         if not rows.empty:
-            # The last session's row, without stocks that had a recent corporate action or data jump.
-            rows = rows[(rows["date"] == rows["date"].max()) & (rows["anomaly"] <= 0)].reset_index(drop=True)
+            rows = rows[rows["date"] == str(session)]
+        priced = len(rows)
+        if priced:
+            # Without stocks that had a recent corporate action or data jump.
+            rows = rows[rows["anomaly"] <= 0].reset_index(drop=True)
     _release_memory()
+    error = None
+    if priced < _MIN_COVERAGE * len(tickers):
+        error = f"Only {priced} of {len(tickers)} stocks have a closing price for {session or run_day}; the calls wait for the rest."
     _FORECAST_INPUT_CACHE.clear()
-    _FORECAST_INPUT_CACHE[key] = {"at": datetime.now(timezone.utc), "rows": rows}
+    _FORECAST_INPUT_CACHE[key] = {"at": datetime.now(timezone.utc), "rows": rows, "error": error}
+    if error:
+        raise RuntimeError(error)
     return rows
 
 
@@ -1374,6 +1426,7 @@ def _tracked_sessions(horizon: int) -> list[tuple[str, dict[str, Any]]]:
                 .eq("risk_level", DEFAULT_RISK_LEVEL)
                 .eq("model_version", version)
                 .order("target_date", desc=True)
+                .order("generated_at", desc=True)  # a list built again replaces the first
                 .limit(_RECENT_SESSIONS * 2)
                 .execute()
             )

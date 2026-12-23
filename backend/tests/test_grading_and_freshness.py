@@ -8,6 +8,7 @@ import pandas as pd
 
 from app.services import daily_trade_service as dts
 from app.services import data_service as ds
+from app.services import stock_snapshot_service as snap
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -49,6 +50,65 @@ class PriceFreshnessTests(unittest.TestCase):
             # Seen after the close (a holiday, say): nothing newer exists.
             self.assertEqual(ds._published_session(evening), pd.Timestamp("2026-11-03"))
             self.assertEqual(ds._sessions_missing(pd.Timestamp("2026-11-03"), evening), 0)
+
+    def test_a_snapshot_vouches_from_when_it_was_built_not_read(self):
+        def missing_after(newest, *, built, now):
+            """Sessions a history ending on `newest` lacks, with a snapshot built then and read just now."""
+            rows = [{"latest_date": newest, "updated_at": built}, {"latest_date": None, "updated_at": None}]
+            with mock.patch.object(_time, "time", return_value=now.timestamp()), \
+                 mock.patch.dict(ds._observed_session, {"date": None, "ts": 0.0}), \
+                 mock.patch.dict(snap._cache, {"rows": rows, "ts": now.timestamp() - 20}):
+                return ds._sessions_missing(pd.Timestamp(newest), now), ds.had_no_session(now.date())
+
+        # 23 Dec 2026: last night's snapshot, read again at 16:00:20, knew nothing of that day.
+        after_close = datetime(2026, 12, 23, 16, 0, 40, tzinfo=IST)
+        self.assertEqual(missing_after("2026-12-22", built="2026-12-22T18:09:12.4431+00:00", now=after_close), (1, False))
+        # Christmas: one built that evening shows that nothing newer exists, though for
+        # the first two hours Yahoo might only be late with the bar.
+        for hour, no_session in ((17, False), (18, True)):
+            holiday = datetime(2026, 12, 25, hour, 30, tzinfo=IST)
+            self.assertEqual(missing_after("2026-12-24", built="2026-12-25T11:45:00+00:00", now=holiday), (0, no_session))
+
+
+class NeededSessionTests(unittest.TestCase):
+    """A caller that knows a session has closed gets its bar, whatever the copies look like."""
+
+    def setUp(self):
+        self.current = frame(pd.bdate_range(end="2026-12-23", periods=80), [100.0] * 80, [101.0] * 80)
+        self.behind = self.current.iloc[:-1]
+        for patcher in (
+            mock.patch.object(ds, "PRICE_STORE_OK", False),
+            mock.patch.object(ds, "SUPABASE_OK", False),
+            mock.patch.object(ds, "_schedule_writeback"),
+            mock.patch.dict(ds._observed_session),
+            mock.patch.dict(ds._hist_cache, {"X.NS": {"df": self.behind, "ts": _time.time()}}, clear=True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def newest(self, **kwargs):
+        return ds.get_historical_data("X.NS", days=60, **kwargs)["date"].max().date()
+
+    def test_a_copy_that_stops_short_is_refreshed_once(self):
+        with mock.patch.object(ds, "_fetch_yahoo_chart_data", return_value=self.current) as yahoo:
+            self.assertEqual(self.newest(), date(2026, 12, 22))
+            yahoo.assert_not_called()
+            self.assertEqual(self.newest(needs=date(2026, 12, 23)), date(2026, 12, 23))
+            self.assertEqual(self.newest(needs=date(2026, 12, 23)), date(2026, 12, 23))
+            yahoo.assert_called_once()
+
+    def test_a_stored_copy_that_passes_for_current_is_refreshed_too(self):
+        ds._hist_cache.clear()
+        with mock.patch.object(ds, "PRICE_STORE_OK", True), mock.patch.object(ds, "price_store") as store, \
+             mock.patch.object(ds, "_cache_status", return_value=(True, 0)), \
+             mock.patch.object(ds, "_fetch_yahoo_chart_data", return_value=self.current) as yahoo:
+            store.read_prices.return_value = self.behind
+            self.assertEqual(self.newest(needs=date(2026, 12, 23)), date(2026, 12, 23))
+            # With Yahoo down, the stored copy is still better than nothing.
+            ds._hist_cache.clear()
+            yahoo.side_effect = OSError("no network")
+            with mock.patch.object(ds.yf, "download", side_effect=OSError("no network")):
+                self.assertEqual(self.newest(needs=date(2026, 12, 23)), date(2026, 12, 22))
 
 
 class WindowGradingTests(unittest.TestCase):

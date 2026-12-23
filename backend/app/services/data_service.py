@@ -7,7 +7,7 @@ import os
 import random
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 try:
     from app.services import price_store
@@ -154,6 +154,12 @@ def _published_session(now: datetime | None = None) -> pd.Timestamp | None:
     bar: on 4 Nov the snapshot, built before the close, still said 3 Nov, so
     every stored history ending 3 Nov looked current, nothing was refreshed,
     and 10 of that day's 11 calls went ungraded.
+
+    The snapshot counts from when it was built, not from when it was last read.
+    It is read again every four minutes, so a read just after 4 PM made last
+    night's snapshot look like proof that today had no session: on 6 of 33
+    evenings (17 Nov to 23 Dec 2026) the next day's calls were then chosen from
+    about ten stocks instead of 200.
     """
     settled = _session_close_ts(_last_completed_session(now))
     candidates = []
@@ -165,14 +171,23 @@ def _published_session(now: datetime | None = None) -> pd.Timestamp | None:
         from app.services import stock_snapshot_service as _snap
 
         rows = _snap._cache.get("rows") or []
-        snapped_at = float(_snap._cache.get("ts") or 0)
-        if rows and snapped_at >= settled and time.time() - snapped_at < _OBSERVED_SESSION_TTL:
+        built = max((str(r.get("updated_at") or "") for r in rows), default="")
+        built_at = pd.Timestamp(built).timestamp() if built else 0.0
+        if built_at >= settled and time.time() - built_at < _OBSERVED_SESSION_TTL:
             dates = [str(r.get("latest_date") or "")[:10] for r in rows if r.get("latest_date")]
             if dates:
                 candidates.append(pd.Timestamp(max(dates)))
     except Exception:
         pass
     return max(candidates) if candidates else None
+
+
+def had_no_session(day: date) -> bool:
+    """True when prices fetched since that day's close end before it: an exchange
+    holiday the calendar does not know. Sooner than two hours after the close,
+    Yahoo may only be late with the bar."""
+    published = _published_session()
+    return published is not None and published.date() < day and time.time() - _session_close_ts(day) >= 2 * 3600
 
 
 def _sessions_missing(latest_cached: pd.Timestamp, now: datetime | None = None) -> int:
@@ -879,13 +894,19 @@ def get_latest_quotes_batch(tickers: list[str]):
     return results
 
 
-def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False):
+def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False, needs: date | None = None):
     """Daily OHLCV for ``ticker``.
 
     allow_stale: use any stored history without refreshing from Yahoo. Market
     scans set this; a backtest over five years doesn't change because the
     last session is missing, and a live fetch per stock made scans take minutes.
+
+    needs: a session the caller knows has closed. A copy that stops before it is
+    refreshed from Yahoo, whatever _published_session makes of the newest bar.
     """
+    def reaches(frame: pd.DataFrame) -> bool:
+        return needs is None or frame["date"].max().date() >= needs
+
     # ── Layer 1: RAM cache ─────────────────────────────────────────────────────
     now = time.time()
     cached = _hist_cache.get(ticker)
@@ -894,7 +915,7 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False)
     if cached and now - cached['ts'] < HIST_TTL and not _fetched_before_last_close(cached['ts']):
         cached_df = cached['df'].copy()
         required_rows = _required_history_rows(days)
-        if len(cached_df) >= required_rows:
+        if len(cached_df) >= required_rows and reaches(cached_df):
             return cached_df
 
     # ── Layer 2: Supabase database (simplified — single table, no asset_id) ───
@@ -905,7 +926,7 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False)
             if stored_df is not None and len(stored_df) > 50:
                 df = _normalize_cached_history(stored_df)
                 is_usable, _ = _cache_status(df, ticker, days, "Supabase Storage")
-                if is_usable or (allow_stale and len(df) >= 60):
+                if (is_usable and reaches(df)) or (allow_stale and len(df) >= 60):
                     _cache_frame(_hist_cache, ticker, df, HIST_TTL, HIST_CACHE_LIMIT)
                     return df
                 stale_cache_df = df
@@ -932,7 +953,7 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False)
             if db_rows and len(db_rows) > 50:
                 df = _normalize_cached_history(pd.DataFrame(db_rows))
                 is_usable, _ = _cache_status(df, ticker, days, "Supabase Postgres")
-                if is_usable or (allow_stale and len(df) >= 60):
+                if (is_usable and reaches(df)) or (allow_stale and len(df) >= 60):
                     _cache_frame(_hist_cache, ticker, df, HIST_TTL, HIST_CACHE_LIMIT)
                     return df
                 stale_cache_df = df

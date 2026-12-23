@@ -1,5 +1,6 @@
 import unittest
 import unittest.mock
+from datetime import timedelta
 
 import numpy as np
 import pandas as pd
@@ -178,12 +179,88 @@ class PriceBreakTests(unittest.TestCase):
         live = {t: with_today(f, 0.37 if t == "S1.NS" else 1.0) for t, f in self.frames.items()}
         run_day = self.index["date"].iloc[-1]
         with unittest.mock.patch.object(dts.forecast_engine, "universe_tickers", return_value=list(live)), \
-             unittest.mock.patch.object(dts, "fetch_price_history", side_effect=lambda t, days: live.get(t, self.index)), \
+             unittest.mock.patch.object(dts, "fetch_price_history", side_effect=lambda t, days, needs: live.get(t, self.index)), \
              unittest.mock.patch.object(dts, "_FORECAST_INPUT_CACHE", {}), \
              unittest.mock.patch.object(dts, "supabase", None):
             rows = dts._latest_forecast_rows(run_day.date()).set_index("ticker")
         self.assertEqual(set(rows["date"]), {run_day.strftime("%Y-%m-%d")})
         self.assertEqual(rows["close"].to_dict(), {t: f["close"].iloc[-1] for t, f in self.frames.items()})
+
+
+class EveningBuildTests(unittest.TestCase):
+    """The next day's list is made from the whole market or not at all."""
+
+    def setUp(self):
+        self.frames = {f"S{i}.NS": synthetic_prices(seed=i) for i in range(10)}
+        self.index = synthetic_prices(seed=99)
+        self.run_day = self.index["date"].iloc[-1].date()
+        self.asked = []
+        for patcher in (
+            unittest.mock.patch.object(dts.forecast_engine, "universe_tickers", return_value=list(self.frames)),
+            unittest.mock.patch.object(dts, "fetch_price_history", side_effect=self.fetch),
+            unittest.mock.patch.object(dts, "_FORECAST_INPUT_CACHE", {}),
+            unittest.mock.patch.object(dts, "_FIRST_LOOK", 3),
+            unittest.mock.patch.object(dts, "supabase", None),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fetch(self, ticker, days, needs):
+        self.asked.append((ticker, needs))
+        return self.frames.get(ticker, self.index)
+
+    def without_today(self, tickers):
+        return {t: f.iloc[:-1] if t in tickers else f for t, f in self.frames.items()}
+
+    def test_a_few_closing_prices_do_not_make_a_list(self):
+        complete, self.frames = self.frames, self.without_today(list(self.frames)[3:])
+        for _ in range(2):  # the next risk level fails at once, without asking again
+            with self.assertRaisesRegex(RuntimeError, "Only 3 of 10 stocks"):
+                dts._latest_forecast_rows(self.run_day)
+        self.assertEqual(len(self.asked), 11)  # every stock and the index, once
+        # After the pause the missing prices are asked for again.
+        self.frames = complete
+        dts._FORECAST_INPUT_CACHE[self.run_day.isoformat()]["at"] -= timedelta(seconds=dts._PREPARE_RETRY_SECONDS)
+        self.assertEqual(len(dts._latest_forecast_rows(self.run_day)), 10)
+
+    def test_stocks_skipped_after_a_crash_still_count_as_priced(self):
+        for ticker in list(self.frames)[:4]:
+            crashed = self.frames[ticker].copy()
+            crashed.loc[crashed.index[-1], PRICES] *= 0.6
+            self.frames[ticker] = crashed
+        self.assertEqual(len(dts._latest_forecast_rows(self.run_day)), 6)
+
+    def repeating_the_last_price(self):
+        """As Yahoo fills a day without trades: the last price again, with no volume."""
+        return {t: pd.concat([f, f.iloc[[-1]].assign(date=pd.Timestamp(self.run_day), volume=0.0,
+                                                     **{p: f["close"].iloc[-1] for p in PRICES})], ignore_index=True)
+                for t, f in self.without_today(self.frames).items()}
+
+    def test_an_outage_stops_after_the_first_stocks(self):
+        # Yahoo does not answer, or (18 Mar 2025) has the index but lost the stocks' day.
+        for name, frames, index in (("no answer", self.without_today(self.frames), self.index.iloc[:-1]),
+                                    ("only the index", self.repeating_the_last_price(), self.index)):
+            with self.subTest(name), unittest.mock.patch.object(dts, "had_no_session", return_value=False):
+                self.frames, self.index = frames, index
+                self.asked.clear()
+                dts._FORECAST_INPUT_CACHE.clear()
+                with self.assertRaisesRegex(RuntimeError, "Only 0 of 10 stocks"):
+                    dts._latest_forecast_rows(self.run_day)
+                self.assertEqual([ticker for ticker, _ in self.asked], ["^NSEI", "S0.NS", "S1.NS", "S2.NS"])
+
+    def test_a_holiday_the_calendar_does_not_know_uses_the_last_session(self):
+        # Yahoo has no bar for the day, or (15 Jan 2026) the last price again with no volume.
+        nothing, repeated = self.without_today(self.frames), self.repeating_the_last_price()
+        self.index = self.index.iloc[:-1]
+        last = self.index["date"].iloc[-1].date()
+        for name, frames, no_bar in (("no bar", nothing, True), ("a repeated price", repeated, False)):
+            with self.subTest(name), unittest.mock.patch.object(dts, "had_no_session", return_value=no_bar):
+                self.frames = frames
+                self.asked.clear()
+                dts._FORECAST_INPUT_CACHE.clear()
+                rows = dts._latest_forecast_rows(self.run_day)
+                self.assertEqual((len(rows), set(rows["date"])), (10, {str(last)}))
+                self.assertEqual([needs for _, needs in self.asked], [self.run_day] * 4 + [last] * 7)
 
 
 class SelectionTests(unittest.TestCase):

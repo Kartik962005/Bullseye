@@ -144,6 +144,25 @@ class RunTests(unittest.TestCase):
         self.assertEqual((recent["sessions"], recent["calls"]), (120, 600))
         self.assertNotIn("daily", recent)
 
+    def test_a_stored_list_made_from_a_few_stocks_is_built_again(self):
+        from datetime import date
+
+        def tonight(used):
+            run = {"id": "r1", "target_date": "2026-12-24", "status": "completed", "universe_size": 200,
+                   "filtered_count": used, "selected_count": 0, "model_version": f"{dts.FORECAST_VERSION}-h1"}
+            with mock.patch.object(dts, "_session_complete", return_value=True), \
+                 mock.patch.object(dts, "_last_completed_session", return_value=date(2026, 12, 23)), \
+                 mock.patch.object(dts, "_find_existing_run", return_value=run), \
+                 mock.patch.object(dts, "_load_signals_for_run", return_value=[]), \
+                 mock.patch.object(dts.forecast_engine, "load_artifact", return_value={"calibration": []}), \
+                 mock.patch.object(dts, "_forecast_universe", side_effect=RuntimeError("Only 13 of 200 stocks")), \
+                 mock.patch.object(dts, "_store_model_run", side_effect=AssertionError("must not store")):
+                return dts.run_daily_prediction(signal_type="1-day", target_day=date(2026, 12, 24))
+
+        self.assertTrue(tonight(196)["cached"])
+        with self.assertRaisesRegex(RuntimeError, "Only 13 of 200"):
+            tonight(13)
+
     def test_five_day_window_skips_weekends_and_holidays(self):
         from datetime import date
 
