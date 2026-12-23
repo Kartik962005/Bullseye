@@ -6,6 +6,7 @@ import pandas as pd
 import yfinance as yf
 
 from app.core.bounded_cache import BoundedCache
+from app.services.price_rescaling import rescale_history
 from app.services.stock_snapshot_service import frontend_metric_row, snapshot_by_ticker
 
 try:
@@ -481,7 +482,7 @@ def _ticker_frame(download: pd.DataFrame, ticker: str) -> pd.DataFrame:
     frame = frame[required].dropna().reset_index()
     date_col = "Date" if "Date" in frame.columns else frame.columns[0]
     frame = frame.rename(columns={date_col: "date"})
-    return frame
+    return rescale_history(frame)
 
 
 def _download_ohlcv(tickers: list[str], period: str) -> pd.DataFrame:

@@ -1,6 +1,7 @@
 import requests
 import yfinance as yf
 from app.core.bounded_cache import BoundedCache
+from app.services.price_rescaling import rescale_history
 import pandas as pd
 import time
 import os
@@ -639,7 +640,13 @@ def get_fundamentals_data(ticker: str):
         fast_info.get("previous_close"),
         info.get("previousClose"),
     )
+    # The year's own prices go first only when a demerger, bonus or split breaks them:
+    # the ready-made figures below still count the old ones.
+    year = _normalize_ohlcv_frame(history.reset_index())
+    rescaled = rescale_history(year)
+    broken = rescaled is not year
     week_high = _first_non_null(
+        rescaled["high"].max() if broken else None,
         nse_quote.get("high_52_week"),
         info.get("fiftyTwoWeekHigh"),
         fast_info.get("yearHigh"),
@@ -647,6 +654,7 @@ def get_fundamentals_data(ticker: str):
         history["High"].max() if not history.empty else None,
     )
     week_low = _first_non_null(
+        rescaled["low"].min() if broken else None,
         nse_quote.get("low_52_week"),
         info.get("fiftyTwoWeekLow"),
         fast_info.get("yearLow"),

@@ -7,7 +7,8 @@ test checks the two match.
 Add a year when NSE publishes its circular (usually in December), or set
 INDIA_MARKET_HOLIDAYS=YYYY-MM-DD,YYYY-MM-DD on the server to add dates without
 a deploy. Special sessions such as Diwali Muhurat trading on a weekend are not
-regular sessions and are ignored.
+regular sessions and are ignored here; list them in WEEKEND_SESSIONS in
+app/services/price_rescaling.py.
 """
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ import pandas as pd
 from app.services import llm_client
 from app.services.relevance_guard import LLM_RULE, OFF_TOPIC_REPLY, is_off_topic_marker, small_talk_reply
 from app.services.data_service import get_historical_data
+from app.services.price_rescaling import rescale_history
 
 
 VALID_INTENTS = {
@@ -957,7 +958,7 @@ def _technical_status(rsi: float | None) -> str:
 
 
 def _handle_technical_analysis(instruction: dict[str, Any], df: pd.DataFrame) -> dict[str, Any]:
-    frame = _add_indicators(df)
+    frame = _add_indicators(rescale_history(df))
     latest = frame.iloc[-1]
     recent_20 = frame.tail(min(20, len(frame)))
     recent_50 = frame.tail(min(50, len(frame)))
@@ -1013,7 +1014,7 @@ def _pct_change(df: pd.DataFrame, sessions: int) -> float | None:
 
 def _market_context(df: pd.DataFrame) -> list[list[Any]]:
     """The stock's own price numbers, as label/value rows, for grounding an answer."""
-    frame = _add_indicators(df)
+    frame = _add_indicators(rescale_history(df))
     latest = frame.iloc[-1]
     close = _safe_float(latest["close"])
     year = frame.tail(min(252, len(frame)))

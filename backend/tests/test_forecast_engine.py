@@ -193,10 +193,10 @@ class PriceBreakTests(unittest.TestCase):
                 raw = fc._clean_raw(stock)
                 gap = (raw["open"] / raw["close"].shift(1) - 1).abs().max()
                 self.assertGreater(gap, 0.2)
-                self.assertIs(fc._rescale_history(raw), raw)
+                self.assertIs(fc.rescale_history(raw), raw)
 
     def test_a_stock_without_jumps_keeps_exactly_the_same_features(self):
-        with unittest.mock.patch.object(fc, "_rescale_history", side_effect=lambda raw: raw):
+        with unittest.mock.patch.object(fc, "rescale_history", side_effect=lambda raw, volumes: raw):
             before = fc.forecast_frame(self.frames, self.index)
         pd.testing.assert_frame_equal(fc.forecast_frame(self.frames, self.index), before, check_exact=True)
         # Nor does a peer's demerger touch what is measured on the stock alone.

@@ -72,3 +72,11 @@ starts with only post-listing bars. The signal engine needs
 `MIN_SIGNAL_HISTORY_DAYS` (default 140) of history, so a freshly demerged stock
 is legitimately skipped until it has enough. That is correct behaviour, not a
 bug — do not lower the threshold to force it in.
+
+The parent's own prices from before a demerger stay on the old scale in Yahoo's
+data for good, and some bonuses and splits are carried back only part of the way.
+`app/services/price_rescaling.py` finds the break and puts older prices on
+today's scale for the sell list, the screener, and the 52-week range, 200-day
+average and returns on the stock page. The price charts still draw what Yahoo
+sends. One list there needs a hand: when NSE announces a trading session on a
+weekend, add its date to `WEEKEND_SESSIONS`.
