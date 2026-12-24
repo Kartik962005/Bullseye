@@ -88,7 +88,8 @@ export function ShareTop({ share }: { share: SharePage }) {
   const before = dailyCloses.length > 1 ? dailyCloses[dailyCloses.length - 2].close : null;
   const price = live ?? drawn?.series.closes.at(-1) ?? share.price;
   const change = quote?.change_percent ?? (price && before && lastBar === day ? (price / before - 1) * 100 : share.change);
-  const from = day ?? share.asOf;
+  // The live move can arrive before the history that says which day it belongs to.
+  const from = day ?? (typeof quote?.change_percent === 'number' ? null : share.asOf);
   const said = !from ? '' : clock && from === clock.today ? 'today' : `on ${clock && Date.parse(clock.today) - Date.parse(from) < 6 * 86400000 ? weekday(from) : longDay(from)}`;
 
   const shown = drawn?.series;
