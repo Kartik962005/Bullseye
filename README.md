@@ -14,9 +14,9 @@ Three things it does:
 | **Ask AI** | A research chat that routes each question to a real handler — backtest, cross-market scan, movers, screen, single-stock read — and falls back to conversation when none apply. |
 
 > **Not investment advice.** Bullseye is not a SEBI-registered advisor. The
-> models are educational, backtests can be overfit, and the engine deliberately
-> labels weak days as "sit this one out". Read `docs/FIXES_AND_DEPLOY.md` for an
-> honest account of the measured edge (thin, but positive-expectancy).
+> models are educational and backtests can be overfit. The measured edge is thin,
+> and there are losing weeks: the record page shows how every call ended, the
+> losing ones too.
 
 ---
 
@@ -78,27 +78,37 @@ docs/                        design notes, deploy checklists, change history
 
 ### The signal pipeline
 
-`backend/app/services/daily_signal_engine/` — one module per stage, run in order
-by `daily_trade_service.run_daily_prediction()`:
+After every trading day, `daily_trade_service.run_daily_prediction()` makes the
+lists for the next session. The model lives in
+`daily_signal_engine/forecast.py`; training and the live run build their inputs
+with the same function, so the model sees exactly what it was tested on.
 
-1. **`data_ingestion`** — fetch OHLCV for the universe (80 NSE names by default).
-   A failed fetch *skips the ticker*; it never invents prices.
-2. **`data_validation`** — reject illiquid, stale, wide-spread, or abnormally
-   volatile names. Produces a `quality_score`.
-3. **`feature_engineering`** — EMA 20/50, RSI 14, ADX 14, ATR 14, 20-day
-   support/resistance, volume averages, returns.
-4. **`technical_rules`** — 8 bullish and 8 bearish checks. Needs a directional
-   edge of ≥ 2 to be a candidate at all; ties are `HOLD`.
-5. **`market_regime`** — index trend (bullish / bearish / neutral) and strength.
-6. **`ml_interface`** — a gradient model over 30 features predicts win
-   probability, calibrated against realised outcomes. Falls back to a logistic
-   approximation when the artifact is missing.
-7. **`scoring`** — expected R (net of cost and slippage) and a weighted
-   `final_score` across nine factors.
-8. **`diversification`** — max 2 per sector, drop names correlated ≥ 0.92 with
-   an already-selected pick, take the top N.
-9. **`outcome_tracking`** — the next day, mark each signal WIN / LOSS / NEUTRAL
-   from the actual bar. Those results feed step 6's calibration.
+1. **Prices.** Daily bars of 200 large NSE shares up to the last completed
+   session. Prices from before a demerger or a missed bonus issue are put on
+   today's scale first. If too few shares have a closing price, nothing is made
+   and it is tried again later.
+2. **Inputs.** Trend, momentum, volatility, volume, distance from the 52-week high
+   and low, and strength against the sector and the market, plus same-day ranks.
+   The intraday model also reads 31 habits of each share: how it usually moves
+   overnight and between the open and the close.
+3. **Model.** Gradient-boosted trees, one set for each of 1, 3 and 5 sessions.
+   They give the chance of beating the average share, because whether the whole
+   market rises could not be forecast, and a likely range. The intraday model is
+   averaged over five seeds.
+4. **What is published.** Only a kind of call that held up on data it was not
+   chosen on. Today that is intraday sells: up to three a day, two per sector. The
+   other kinds are paused, and the reason is shown. A kind whose latest 120
+   sessions fall below the bar is paused as well.
+5. **The plan.** For each call the lowest price to sell at (a share that opens
+   below it is skipped), and a stop and a target sized to the share's own daily
+   movement. Whatever is still open is bought back before the close.
+6. **Grading.** The next evening every call is marked against the real session,
+   after costs. The results go to the record page and into the 120-session check.
+
+All figures come from walk-forward tests: each period is predicted by a model
+trained only on the time before it. They are stored with the models in
+`daily_signal_engine/artifacts/`. The other modules in that folder belong to the
+older rule-based engine; the read of a single share still uses some of them.
 
 ---
 
@@ -163,8 +173,9 @@ Open <http://localhost:3000>.
 curl http://127.0.0.1:8000/health
 ```
 
-The first call to `/api/v1/signals/today` runs a full model run (live fetch plus
-ML ranking) and can take a minute; afterwards it is cached for the day.
+`/api/v1/signals/today` returns the newest stored list and computes nothing. While
+the backend is awake it makes the next session's lists itself after the close,
+which takes a minute or two.
 
 ---
 
@@ -176,12 +187,18 @@ An empty database gives an empty screener. In order:
 cd backend
 python scripts/build_snapshot.py    # builds stock_snapshot (~2,000 stocks)
 python scripts/ingest_history.py    # backfills price history into Storage
-python scripts/train_ml.py --top-n 5 --cost 0.05   # retrain, ~3-5 min, offline
 ```
 
-The trained artifact is committed at
-`backend/app/services/daily_signal_engine/artifacts/win_probability_model.joblib`,
-so retraining is optional.
+The trained models are committed in
+`backend/app/services/daily_signal_engine/artifacts/`, so retraining is optional.
+To retrain, in this order:
+
+```bash
+python scripts/build_forecast_universe.py        # prices of the 200 shares
+python scripts/train_forecast.py                 # walk-forward test, then the final fit
+python scripts/calibrate_ranges.py               # corrects the likely range
+python scripts/calibrate_publishing.py --write   # decides what may be published
+```
 
 ## Tests
 
@@ -219,8 +236,7 @@ vars on the host (never commit them), and remember `ALERT_ADMIN_KEY` lives in
 four places: backend env, host env, GitHub secrets, and the Supabase Vault (as
 `bullseye_admin_key`).
 
-`docs/FIXES_AND_DEPLOY.md` has the full checklist and the honest performance
-numbers.
+`docs/FIXES_AND_DEPLOY.md` has the full checklist.
 
 ## Security notes
 
