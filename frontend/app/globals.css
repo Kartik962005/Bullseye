@@ -122,10 +122,16 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .who i { position: absolute; inset: auto 0 6px; height: 2px; border-radius: 2px; background: currentColor; transform: scaleX(0); transform-origin: 0 50%; transition: transform .4s var(--out) }
 .who [aria-checked="true"] i { transform: none }
 .who.intro i { transform: scaleX(0) !important; transition: none }
+/* The names share their row with the line about SEBI. Long ones make the text a little smaller,
+   and at 15px they take a second line, upwards from a last line that all of them share. */
+.names { --gap: 34px; --beside: 459px; --most: 18px }
+.who.names { gap: var(--gap) }
+.who.names button { display: flex; align-items: flex-end; padding-bottom: 14px; white-space: normal; text-align: left; text-wrap: balance; line-height: 1.12; font-size: clamp(15px, (100vw - 2 * var(--edge) - 2 * var(--gap) - var(--beside)) / (var(--letters) * .52), var(--most)) }
+.names:not([hidden]) + .sebi { flex: none }
 .who.auto [aria-checked="true"] i { animation: fillup 7s linear both }
 .who.auto.hold i { animation-play-state: paused !important }
 @keyframes fillup { from { transform: scaleX(0) } }
-.sebi { font-size: 15px }
+.sebi { font-size: 15px; text-align: right }
 
 /* a text that changes under the reader fades to its new words */
 .fresh { animation: fresh .32s both } @keyframes fresh { from { opacity: 0 } }
@@ -355,7 +361,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 
 /* ---------- smaller screens ---------- */
 @media (max-width: 1180px) { .tb .k-dy { display: none } .top nav { margin-left: 36px; gap: 28px } .tools { gap: 20px } }
-@media (max-width: 1060px) { .strip { gap: 24px } .strip h3 { font-size: 22px } .msg { grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 32px } .tb :is(.k-pb, .k-ret1m) { display: none } .sebi { max-width: 34ch; text-align: right; line-height: 1.35 } }
+@media (max-width: 1060px) { .strip { gap: 24px } .strip h3 { font-size: 22px } .msg { grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 32px } .tb :is(.k-pb, .k-ret1m) { display: none } .names { --beside: 310px } .names:not([hidden]) + .sebi { max-width: 286px } .sebi { max-width: 34ch; text-align: right; line-height: 1.35 } }
 @media (max-width: 860px) {
   :root { --tabs: calc(64px + env(safe-area-inset-bottom, 0px)) }
   body { padding-bottom: var(--tabs) }
@@ -364,7 +370,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   .tabs :is(a, button) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 500 13px/1.2 var(--text); text-decoration: none } .tabs svg { width: 25px; height: 25px; stroke-width: 1.8 } .tabs .fl { display: inline; fill: currentColor; stroke: none } .tabs :is(a, button):active svg { transform: scale(.9) } .tabs svg { transition: transform .16s var(--out) }
   .tabs [aria-current] { color: var(--ink) } .tabs.over { background: oklch(calc(var(--L) - .045) calc(var(--c) * var(--m)) var(--h)); border-color: transparent; color: rgb(255 255 255 / .74); --ring: #fff } .tabs.over [aria-current] { color: #fff }
   .msg { inset: 78px var(--edge) auto; grid-template-columns: minmax(0, 1fr); gap: 16px } h1, .msg h2 { font-size: clamp(28px, min((100vw - 40px) / 8.9, 7vh), 62px) } .side p { font-size: 17px } .acts { margin-top: 16px } .pl .num { font-size: 1.25em }
-  .bar { inset: auto var(--edge) calc(var(--tabs) + 10px); flex-direction: column; align-items: stretch; gap: 0 } .who { gap: clamp(14px, 5.2vw, 26px) } .who button { min-height: 46px; font-size: 17px } .sebi { max-width: none; text-align: left; font-size: 13.5px }
+  .bar { inset: auto var(--edge) calc(var(--tabs) + 10px); flex-direction: column; align-items: stretch; gap: 0 } .who { gap: clamp(14px, 5.2vw, 26px) } .who button { min-height: 46px; font-size: 17px } .names { --gap: clamp(14px, 4.4vw, 26px); --beside: 0px; --most: 17px } .names:not([hidden]) + .sebi { max-width: none } .sebi { max-width: none; text-align: left; font-size: 13.5px }
   .rdg .num, .rdg.hot .num { font-size: 25px } .lab { font-size: 15px } .gp { font-size: 25px } .amt { margin-top: 12px; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px } .stp .num { min-width: 78px; font-size: 20px }
   .three-h { flex-direction: column; align-items: flex-start; gap: 12px } .trio { --cols: 1 !important } .tri { min-height: 0; padding: 30px var(--edge) 28px !important } .tri .sk { padding-block: 26px }
   .strip { display: block; margin-top: 40px; padding: 0 0 0 34px } .strip::before { left: 7px; top: 8px; width: 2px; height: calc(100% - 90px) } .strip::after { display: none } .strip li:not(.now) { padding-bottom: 34px } .strip li:not(.now)::before { left: -32px; top: 14px; width: 12px; height: 2px } .strip p { max-width: none; margin-top: 6px }
@@ -398,7 +404,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   :root { --tabs: calc(48px + env(safe-area-inset-bottom, 0px)) } .tabs :is(a, button) { flex-direction: row; gap: 7px } .tabs svg { width: 22px; height: 22px }
   .st { flex-direction: row; align-items: flex-start; justify-content: space-between } .spx { text-align: right }
   .msg { top: 68px } .side p { font-size: 15px } .acts { gap: 20px } .acts .btn { min-height: 44px; padding-inline: 18px; font-size: 16px }
-  .bar { flex-direction: row; align-items: center; justify-content: space-between; gap: 24px; bottom: calc(var(--tabs) + 2px) } .bar .sebi { max-width: 34ch; text-align: right; line-height: 1.3 }
+  .bar { flex-direction: row; align-items: center; justify-content: space-between; gap: 24px; bottom: calc(var(--tabs) + 2px) } .bar .sebi { max-width: 34ch; text-align: right; line-height: 1.3 } .names { --beside: 281px } .names:not([hidden]) + .sebi { max-width: 257px }
 }
 @media (prefers-reduced-motion: reduce) { html.still *, html.still *::before, html.still *::after { animation: none !important; transition-duration: .01ms !important; transition-delay: 0s !important } }
 

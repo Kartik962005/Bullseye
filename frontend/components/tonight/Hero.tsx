@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { SEBI } from '@/components/site/Closing';
 import { Num } from '@/components/site/Num';
@@ -155,7 +155,13 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
         <div className="grip" role="slider" tabIndex={-1} aria-valuenow={calls[0].close} aria-orientation="vertical" aria-label={sell ? 'Price you buy back at' : 'Price you sell at'} />
 
         <div className="bar">
-          <div className="who" role="radiogroup" aria-label={listName(target, today, calls.length)} hidden={calls.length < 2}>
+          <div
+            className="who names"
+            role="radiogroup"
+            aria-label={listName(target, today, calls.length)}
+            hidden={calls.length < 2}
+            style={{ '--letters': calls.reduce((sum, c) => sum + c.name.length, 0) } as CSSProperties}
+          >
             {calls.map((c, i) => (
               <button key={c.symbol} type="button" role="radio" aria-checked={i === 0} data-k={i}>
                 {c.name}

@@ -107,8 +107,8 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
     side = low ? Math.round(W * 0.47) : 0;
     gutter = msgs[0].offsetLeft;
     bottom = H - (narrow ? bar.offsetHeight + tabBarHeight() + (low ? 50 : 58) : low ? 132 : 154);
-    tops = msgs.map(m =>
-      low ? (narrow ? 74 : 100) : Math.min(bottom - (H < 540 ? 60 : 120), Math.max(narrow ? 0 : H * 0.455, m.offsetTop + m.offsetHeight + (narrow ? 48 : 46))),
+    tops = msgs.map((m, j) =>
+      low ? (narrow ? 74 : 100) : Math.min(bottom - (j && H >= 540 ? 120 : 60), Math.max(narrow ? 0 : H * 0.455, m.offsetTop + m.offsetHeight + (narrow ? 48 : 46))),
     );
     line.width = narrow ? 2.6 : 3.2;
     line.r = narrow ? 7 : 8;
