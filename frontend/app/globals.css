@@ -69,7 +69,7 @@ input { caret-color: var(--tint) }
 .logo svg { width: 28px; height: 28px }
 .top nav { position: relative; display: flex; gap: 36px; margin-left: 56px }
 .top nav a { display: flex; align-items: center; min-height: 48px; text-decoration: none }
-.nd { position: absolute; left: -2.5px; bottom: 5px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; transition: transform .5s var(--out), opacity .2s }
+.nd { position: absolute; left: -2.5px; bottom: 5px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: 0; transition: transform .5s var(--out), opacity .2s }
 .tools { display: flex; align-items: center; gap: 28px; margin-left: auto }
 .tools svg { width: 21px; height: 21px }
 .opener { display: flex; align-items: center; gap: 9px; min-height: 48px }
