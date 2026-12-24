@@ -1029,6 +1029,15 @@ def latest_run(market: str, risk_level: str, signal_type: str, *, from_date: dat
     return matches[0] if matches else None
 
 
+def _with_own_news(signal: dict[str, Any]) -> dict[str, Any]:
+    """Lists stored before 25 December 2026 may hold headlines about other companies: leave those out."""
+    news = ((signal.get("explanation_json") or {}).get("forecast") or {}).get("news")
+    if news and news.get("stories"):
+        news["stories"] = [story for story in news["stories"]
+                           if news_service.names_company(story.get("title") or "", signal.get("company_name") or "", signal["symbol"])]
+    return signal
+
+
 def _load_signals_for_run(run_id: str) -> list[dict[str, Any]]:
     if supabase:
         try:
@@ -1039,7 +1048,7 @@ def _load_signals_for_run(run_id: str) -> list[dict[str, Any]]:
                 .order("signal_rank")
                 .execute()
             )
-            return getattr(response, "data", None) or []
+            return [_with_own_news(signal) for signal in getattr(response, "data", None) or []]
         except Exception as exc:
             if not _should_use_memory_fallback(exc, SIGNALS_TABLE):
                 raise
@@ -1675,7 +1684,7 @@ def _forecast_signal_row(row: pd.Series, horizon: int, artifact: dict[str, Any],
     forecast["context"] = forecast_engine.context_notes(row)
     # Context only: the model never reads news (see news_service).
     if _NEWS_ENABLED:
-        news = news_service.call_headlines(forecast_engine.company_of(row["ticker"]))
+        news = news_service.call_headlines(forecast_engine.company_of(row["ticker"]), str(row["ticker"]).replace(".NS", ""))
         if news and news.get("stories"):
             forecast["news"] = news
     # The same model's chance for the middle stock today, for comparison.

@@ -31,16 +31,84 @@ from app.core.bounded_cache import BoundedCache
 BUCKET = "stock-prices"
 PREFIX = "news"
 _UA = {"User-Agent": "Mozilla/5.0 (compatible; BullseyeResearch/1.0)"}
-_SUFFIX = re.compile(r"\b(ltd|limited|corporation|corp|inc|plc)\b\.?", re.IGNORECASE)
+# Only at the end: "Container Corporation of India" is not known as "Container of India".
+_SUFFIX = re.compile(r"(\s+(ltd|limited|corporation|corp|co|inc|plc)\b\.?)+\s*$", re.IGNORECASE)
 # Words that mark news a trader would want to know about before the open.
 _BIG_NEWS = re.compile(
     r"\b(q[1-4]|quarter(ly)?|results?|earnings|profit|loss|revenue|guidance|orders?|merger|acquisitions?|acquires?|"
     r"block deal|stake|downgrades?|upgrades?|penalty|raids?|fraud|probe|fda|sebi|bans?|recall|resign(s|ed|ation)?)\b",
     re.IGNORECASE,
 )
-# Group names shared by several listed companies: the next word is needed too.
+# First words shared by several companies, or that mean something else on their own: the next word is needed too.
 _GROUP_NAMES = {"tata", "bajaj", "adani", "hindustan", "bharat", "indian", "aditya", "godrej", "mahindra", "jindal",
-                "jsw", "max", "sbi", "hero", "hdfc", "icici", "idfc", "bank", "power", "state", "national", "united"}
+                "jsw", "max", "sbi", "hero", "hdfc", "icici", "idfc", "bank", "power", "state", "national", "united",
+                "apollo", "ashok", "asian", "aurobindo", "avenue", "canara", "cochin", "federal", "godfrey", "hitachi",
+                "indus", "jubilant", "kalyan", "motilal", "muthoot", "oberoi", "oracle", "persistent", "phoenix",
+                "premier", "prestige", "punjab", "shriram", "siemens", "solar", "supreme", "torrent", "union", "varun",
+                "vishal", "waaree"}
+_JOINING_WORDS = {"&", "and", "of", "the"}
+# Companies that headlines call something other than the start of their registered name.
+# These names are searched for, and one of them has to be in the headline.
+_SAID_AS = {
+    "360ONE": ("360 ONE", "360ONE"),
+    "ABCAPITAL": ("Aditya Birla Capital",),
+    "BHARTIARTL": ("Airtel",),
+    "BSE": ("BSE Ltd", "BSE Limited", "BSE shares", "BSE share price", "BSE stock", "BSE Q3", "BSE Q4"),
+    "CONCOR": ("Concor", "Container Corporation"),
+    "CUMMINSIND": ("Cummins India",),
+    "DMART": ("DMart", "Avenue Supermarts"),
+    "GROWW": ("Groww",),
+    "GVT&D": ("GE Vernova T&D",),
+    "HCLTECH": ("HCLTech", "HCL Tech"),
+    "HDFCAMC": ("HDFC AMC", "HDFC Asset"),
+    "HINDPETRO": ("HPCL", "Hindustan Petroleum"),
+    "HYUNDAI": ("Hyundai Motor India", "Hyundai India"),
+    "ICICIAMC": ("ICICI Prudential AMC", "ICICI Prudential Asset"),
+    "INDHOTEL": ("IHCL", "Indian Hotels"),
+    "INDIGO": ("IndiGo", "InterGlobe Aviation"),
+    "IOC": ("IOCL", "Indian Oil Corp", "IndianOil"),
+    "IRCTC": ("IRCTC",),
+    "IRFC": ("IRFC", "Indian Railway Finance"),
+    "LGEINDIA": ("LG Electronics India",),
+    "LICI": ("LIC",),
+    "LT": ("L&T", "Larsen & Toubro"),
+    "LTM": ("LTM Ltd", "LTM Limited", "LTM shares", "LTM share price", "LTIMindtree"),
+    "M&MFIN": ("Mahindra Finance", "M&M Financial", "Mahindra & Mahindra Financial"),
+    "MAZDOCK": ("Mazagon Dock",),
+    "MCX": ("MCX Ltd", "MCX shares", "MCX share price", "MCX stock", "Multi Commodity Exchange"),
+    "NATIONALUM": ("NALCO", "National Aluminium"),
+    "NESTLEIND": ("Nestle India",),
+    "NYKAA": ("Nykaa", "FSN E-Commerce"),
+    "OFSS": ("OFSS", "Oracle Financial Services"),
+    "OIL": ("Oil India",),
+    "ONGC": ("ONGC", "Oil & Natural Gas Corp", "Oil and Natural Gas Corp"),
+    "PAYTM": ("Paytm", "One 97 Communications"),
+    "PERSISTENT": ("Persistent Systems",),
+    "POLICYBZR": ("PB Fintech", "Policybazaar"),
+    "PRESTIGE": ("Prestige Estates", "Prestige Group"),
+    "SAIL": ("SAIL", "Steel Authority"),
+    "SBICARD": ("SBI Card",),
+    "SBIN": ("SBI", "State Bank of India"),
+    "SUNPHARMA": ("Sun Pharma",),
+    "TORNTPHARM": ("Torrent Pharma",),
+    "TRENT": ("Trent Ltd", "Trent Limited", "Trent shares", "Trent share price", "Trent stock"),
+    "VAML": ("Vedanta Aluminium",),
+}
+# Names that are also people, ordinary words or other things: the headline has to read like business news too.
+_ALSO_WORDS = {"ASTRAL", "BOSCHLTD", "DIXON", "ETERNAL", "FEDERALBNK", "LUPIN", "RECLTD", "SRF", "TITAN", "UPL"}
+_BUSINESS = re.compile(
+    r"₹|\b(shares?|stocks?|ltd|limited|crores?|cr|lakh|rs|nse|bse|nifty|sensex|q[1-4]|q[1-4]?fy\d\d|profit|revenue|"
+    r"earnings|dividend|buyback|stake|brokerages?|ceo|cfo|company)\b",
+    re.IGNORECASE,
+)
+_INPUT_TAX = re.compile(r"\b(c?gst|input tax|availment|section \d+)\b", re.IGNORECASE)
+# Quote pages that the search lists among the news, and namesakes: companies abroad, the railways' NTPC exam.
+_NOT_NEWS = re.compile(
+    r"\bmarket cap\W+\w+:|\bshare price\b.*\b(live|chart)\b|\bfutures contract prices|\binteractive stock chart|"
+    r"\bstock price, news|\bseasonal returns|\btrader analysis|\b(asx|jse|nyse|nasdaq|lse|tsx|sgx)\s?:|"
+    r"\bsevern trent|\brrb\b",
+    re.IGNORECASE,
+)
 _CACHE_SECONDS = 3 * 3600
 _CACHE = BoundedCache(maxsize=600, max_age=_CACHE_SECONDS)
 
@@ -90,30 +158,58 @@ def name_key(company: str) -> str:
         return ""
     first = words[0]
     if (len(first) < 5 or first.lower() in _GROUP_NAMES) and len(words) > 1:
-        return f"{first} {words[1]}"
+        take = 2
+        while take < len(words) and words[take - 1].lower() in _JOINING_WORDS:
+            take += 1
+        return " ".join(words[:take])
     return first
 
 
-def is_big_news(story: dict[str, Any], key: str = "", within_hours: int = 48) -> bool:
-    """Results, deals, regulator action and the like about this company, published recently."""
+def _says(title: str, name: str) -> bool:
+    """One word has to stand on its own ("Titan", not "Titans"), and in capitals when it is a short
+    abbreviation ("GAIL", not "Gail"). The last of several may go on ("Sun Pharma" in "Sun Pharmaceutical")."""
+    pattern = r"(?<![\w&-])" + re.escape(name) + ("" if " " in name else r"(?![\w&-])")
+    exact = name.isupper() and len(name) < 5
+    return bool(re.search(pattern, title, 0 if exact else re.IGNORECASE))
+
+
+def names_company(title: str, company: str, symbol: str = "") -> bool:
+    """Is the headline about this company? The search also returns stories that only mention it inside."""
+    plain = title.replace("\u2019", "'").replace("Dr.", "Dr").replace("é", "e")
+    if _NOT_NEWS.search(plain):
+        return False
+    said = _SAID_AS.get(symbol) or (name_key(company).replace("Dr.", "Dr"), symbol)
+    if not any(name and _says(plain, name) for name in said):
+        return False
+    if symbol == "ITC" and _INPUT_TAX.search(plain):  # the tax credit, not the company
+        return False
+    return symbol not in _ALSO_WORDS or bool(_BUSINESS.search(plain))
+
+
+def is_big_news(story: dict[str, Any], within_hours: int = 48) -> bool:
+    """Results, deals, regulator action and the like, published recently."""
     try:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(str(story.get("published")))
     except (TypeError, ValueError):
         return False
-    title = story.get("title") or ""
-    names_it = not key or key.lower() in title.lower()
-    return age <= timedelta(hours=within_hours) and names_it and bool(_BIG_NEWS.search(title))
+    return age <= timedelta(hours=within_hours) and bool(_BIG_NEWS.search(story.get("title") or ""))
 
 
-def call_headlines(company: str, limit: int = 3) -> dict[str, Any] | None:
-    """A published call's latest headlines (last three days) and whether big news about it just came out."""
+def _call_query(company: str, symbol: str) -> str:
+    said = _SAID_AS.get(symbol)
+    query = " OR ".join(f'"{name}"' for name in said) if said else company_query(company)
+    return f"({query}) (shares OR stock OR crore OR NSE)" if symbol in _ALSO_WORDS else query
+
+
+def call_headlines(company: str, symbol: str = "", limit: int = 3) -> dict[str, Any] | None:
+    """The latest headlines that name a called company (last three days), and whether big news about it just came out."""
     try:
-        stories = headlines(company_query(company), days=3, limit=limit)
+        found = headlines(_call_query(company, symbol), days=3, limit=40)
     except Exception as exc:  # noqa: BLE001 - a call is published with or without its news
         print(f"[News] headlines unavailable for {company}: {exc}")
         return None
-    key = name_key(company)
-    return {"stories": stories, "big_news": any(is_big_news(s, key) for s in stories)}
+    stories = [story for story in found if names_company(story["title"], company, symbol)][:limit]
+    return {"stories": stories, "big_news": any(is_big_news(story) for story in stories)}
 
 
 def archive_path(day: date) -> str:
