@@ -34,6 +34,24 @@ class HolidayAwareCacheTests(unittest.TestCase):
         self.assertEqual(ds._sessions_missing(pd.Timestamp("2026-10-01"), now=sunday), 1)
 
 
+class StatementLineTests(unittest.TestCase):
+    def table(self, labels):
+        values = range(len(labels))
+        return pd.DataFrame({pd.Timestamp("2026-03-31"): values, pd.Timestamp("2025-03-31"): values}, index=pd.Index(labels))
+
+    def test_the_lines_people_read_come_first_and_the_rest_stays_out(self):
+        df = self.table(["Tax Effect Of Unusual Items", "Net Income", "Tax Rate For Calcs", "Operating Income", "Operating Revenue", "Pretax Income"])
+        got = ds._statement_to_table(df, lines=ds._INCOME_LINES)
+        self.assertEqual([row["label"] for row in got["rows"]], ["Operating Revenue", "Operating Income", "Pretax Income", "Net Income"])
+        self.assertEqual(got["columns"], ["Mar 2026", "Mar 2025"])
+        self.assertEqual(got["rows"][0]["values"], [4, 4])
+
+    def test_a_statement_with_other_line_names_is_shown_as_it_came(self):
+        df = self.table(["Premiums Earned", "Claims Paid", "Net Income"])
+        got = ds._statement_to_table(df, max_rows=2, lines=ds._INCOME_LINES)
+        self.assertEqual([row["label"] for row in got["rows"]], ["Premiums Earned", "Claims Paid"])
+
+
 class PriceFrameCacheTests(unittest.TestCase):
     def test_expired_frames_go_first_then_the_oldest_past_the_limit(self):
         frame = pd.DataFrame({"close": [1.0]})

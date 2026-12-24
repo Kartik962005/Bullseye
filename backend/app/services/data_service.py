@@ -462,7 +462,28 @@ def get_nse_quote_data(ticker: str):
     return result
 
 
-def _statement_to_table(df: pd.DataFrame | None, max_columns: int = 6, max_rows: int = 14):
+# The lines people read in a statement, in the order an annual report has them.
+# Yahoo sends some 40 to 70 lines in no useful order, starting with ones like
+# "Tax Effect Of Unusual Items", so the first dozen left out revenue and profit.
+# A bar means: the second name where a company has no line with the first.
+_INCOME_LINES = (
+    "Total Revenue|Operating Revenue", "Cost Of Revenue|Interest Income", "Gross Profit|Net Interest Income",
+    "Operating Expense|Selling General And Administration", "Operating Income", "EBITDA|Normalized EBITDA",
+    "Interest Expense", "Pretax Income", "Tax Provision", "Net Income", "Diluted EPS",
+)
+_BALANCE_LINES = (
+    "Total Assets", "Current Assets", "Cash And Cash Equivalents", "Inventory", "Net PPE",
+    "Total Liabilities Net Minority Interest", "Current Liabilities", "Total Debt", "Net Debt",
+    "Stockholders Equity", "Retained Earnings", "Working Capital",
+)
+_CASH_LINES = (
+    "Operating Cash Flow", "Investing Cash Flow", "Financing Cash Flow", "Capital Expenditure", "Free Cash Flow",
+    "Cash Dividends Paid", "Issuance Of Debt", "Repayment Of Debt", "End Cash Position",
+)
+_MIN_KNOWN_LINES = 4
+
+
+def _statement_to_table(df: pd.DataFrame | None, max_columns: int = 6, max_rows: int = 14, lines: tuple[str, ...] = ()):
     if df is None or df.empty:
         return {"columns": [], "rows": []}
 
@@ -480,6 +501,10 @@ def _statement_to_table(df: pd.DataFrame | None, max_columns: int = 6, max_rows:
             columns.append(col.strftime("%b %Y"))
         else:
             columns.append(str(col))
+
+    known = [name for name in (next((n for n in line.split("|") if n in table.index), None) for line in lines) if name]
+    if len(known) >= _MIN_KNOWN_LINES:
+        table = table[~table.index.duplicated()].loc[known]
 
     rows = []
     for label, row in table.head(max_rows).iterrows():
@@ -702,10 +727,10 @@ def get_fundamentals_data(ticker: str):
             {"label": "Operating Margin", "value": _clean_scalar((info.get("operatingMargins") or 0) * 100) if info.get("operatingMargins") is not None else None, "kind": "percent"},
         ],
         "statements": {
-            "quarterly_results": _statement_to_table(quarterly_income, max_columns=8, max_rows=12),
-            "profit_and_loss": _statement_to_table(annual_income, max_columns=8, max_rows=14),
-            "balance_sheet": _statement_to_table(annual_balance, max_columns=8, max_rows=14),
-            "cash_flow": _statement_to_table(annual_cash_flow, max_columns=8, max_rows=14),
+            "quarterly_results": _statement_to_table(quarterly_income, max_columns=8, max_rows=12, lines=_INCOME_LINES),
+            "profit_and_loss": _statement_to_table(annual_income, max_columns=8, max_rows=14, lines=_INCOME_LINES),
+            "balance_sheet": _statement_to_table(annual_balance, max_columns=8, max_rows=14, lines=_BALANCE_LINES),
+            "cash_flow": _statement_to_table(annual_cash_flow, max_columns=8, max_rows=14, lines=_CASH_LINES),
         },
         "source": "NSE + yfinance fallback" if nse_quote else "yfinance",
     }
