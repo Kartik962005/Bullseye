@@ -69,6 +69,25 @@ class PriceFrameCacheTests(unittest.TestCase):
         self.assertEqual(cache["A.NS"]["df"].loc[0, "close"], 1.0)
 
 
+class RsiTests(unittest.TestCase):
+    def test_the_nightly_table_shows_the_rsi_of_charting_sites(self):
+        import ta
+
+        from app.services.screener_service import _technical_metrics
+
+        rng = np.random.default_rng(4)
+        close = pd.Series(200 * np.exp(np.cumsum(rng.normal(0, 0.02, 260))))
+        # Two weeks of small falls: a plain 14-day average would drop to 0.
+        close = pd.concat([close, close.iloc[-1] * pd.Series(0.997 ** np.arange(1, 16))], ignore_index=True)
+        frame = pd.DataFrame({
+            "date": pd.bdate_range(end="2026-12-24", periods=len(close)),
+            "open": close, "high": close * 1.01, "low": close * 0.99, "close": close, "volume": 1000.0,
+        })
+        shown = _technical_metrics(frame, 30)["rsi14"]
+        self.assertAlmostEqual(shown, float(ta.momentum.rsi(close, window=14).iloc[-1]), delta=0.05)
+        self.assertGreater(shown, 5)
+
+
 class ColumnsUsedTests(unittest.TestCase):
     def test_columns_and_aliases(self):
         self.assertEqual(

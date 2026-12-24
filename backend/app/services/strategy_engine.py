@@ -346,9 +346,10 @@ def _prepare_indicators(df: pd.DataFrame) -> pd.DataFrame:
     close = frame["close"]
     frame["gap_pct"] = ((frame["open"] - close.shift(1)) / close.shift(1)) * 100
     frame["change_pct"] = close.pct_change() * 100
+    # Wilder's running average, the RSI that brokers and charting sites show.
     delta = close.diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     rs = gain / loss.replace(0, np.nan)
     frame["rsi_14"] = 100 - (100 / (1 + rs))
     frame["high_52w"] = frame["high"].rolling(252, min_periods=60).max()

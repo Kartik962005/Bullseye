@@ -557,9 +557,11 @@ def _technical_metrics(frame: pd.DataFrame, days: int | None) -> dict[str, Any]:
     high = frame["high"].astype(float)
     low = frame["low"].astype(float)
     volume = frame["volume"].astype(float)
+    # Wilder's running average, the RSI that brokers and charting sites show. A
+    # plain 14-day average falls to 0 or 100 after two weeks in one direction.
     delta = close.diff()
-    gain = delta.clip(lower=0).rolling(14).mean()
-    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
     rs = gain / loss.replace(0, pd.NA)
     rsi = 100 - (100 / (1 + rs))
     typical_price = (high + low + close) / 3
