@@ -466,7 +466,9 @@ def _sizing_note(risk_level: str) -> str:
     share = _RISK_SHARE.get(risk_level, 1.0)
     return (
         f"{risk_level} risk: size each trade so a stop-out costs at most about {share:g}% of your capital. All of these are "
-        f"shorts on the same day, so a market-wide rally can stop several at once; if you take them all, risk about {share / 2:g}% on each."
+        f"shorts on the same day, so a market-wide rally can stop several at once; if you take them all, risk about {share / 2:g}% on each. "
+        "Never put more than a third of your capital in one trade, however close its stop is: a share that locks at its upper "
+        "price limit can't be bought back that day."
     )
 
 
