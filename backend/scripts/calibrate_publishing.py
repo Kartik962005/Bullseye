@@ -4,8 +4,8 @@ A forecast with a 51% chance is barely better than a coin toss, and a list of
 those reads as wrong most days. This script finds, for each horizon and side,
 the confidence a call needs before it is published:
 
-  1. walks forward exactly as train_forecast.py does (same models, same seeds),
-     keeping every out-of-sample prediction;
+  1. takes every out-of-sample prediction train_forecast.py kept, or walks
+     forward exactly as it does (same models, same seeds);
   2. on the first half, picks the loosest cut-off whose calls both moved the
      way they were called and beat (or lagged) the market at least
      TARGET_RATE of the time;
@@ -41,7 +41,16 @@ _BACKEND = os.path.dirname(_HERE)
 sys.path.insert(0, _BACKEND)
 sys.path.insert(0, _HERE)
 
-from train_forecast import COST, FRAMES_CACHE, INITIAL_DAYS, STEP_DAYS, fit_classifiers, list_stats  # noqa: E402
+from train_forecast import (  # noqa: E402
+    COST,
+    FRAMES_CACHE,
+    INITIAL_DAYS,
+    STEP_DAYS,
+    chosen_horizons,
+    fit_classifiers,
+    list_stats,
+    oos_cache,
+)
 
 from app.services.daily_signal_engine.forecast import HORIZONS, forecast_frame  # noqa: E402
 
@@ -82,8 +91,7 @@ def oos_predictions(data: pd.DataFrame, h: int, chosen: str) -> pd.DataFrame:
         test_dates = set(dates[start:start + STEP_DAYS])
         train = data[data["date"] <= dates[max(0, start - h - 1)]]
         test = data[data["date"].isin(test_dates)]
-        ensemble, single = fit_classifiers(train, h)
-        model = ensemble if chosen == "ensemble" else single
+        model = fit_classifiers(train, h, [chosen])[chosen]
         pieces.append(pd.DataFrame({
             "date": test["date"].to_numpy(), "ticker": test["ticker"].to_numpy(), "sector": test["sector"].to_numpy(),
             "p": model.predict_proba(test)[:, 1], "s": model.score(test),
@@ -268,11 +276,10 @@ def fmt_recent(r: dict) -> str:
 
 def main() -> None:
     write = "--write" in sys.argv
-    only = {int(sys.argv[i + 1]) for i, arg in enumerate(sys.argv[:-1]) if arg == "--h"}
     frames = pd.read_pickle(FRAMES_CACHE)
     df = None
-    for h in (h for h in HORIZONS if not only or h in only):
-        cache = os.path.join(_HERE, f"oos_forecast_h{h}.pkl")
+    for h in chosen_horizons():
+        cache = oos_cache(h)
         report_path = os.path.join(ARTIFACT_DIR, f"forecast_report_h{h}.json")
         report = json.load(open(report_path, encoding="utf-8"))
         if os.path.exists(cache):

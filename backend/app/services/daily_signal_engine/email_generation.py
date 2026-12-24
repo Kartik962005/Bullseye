@@ -458,10 +458,16 @@ _SELL_ORDER_NOTE = (
     "as an after-market order if your broker takes them. It fills at the opening price, not at the limit. If the stock "
     "opens below the limit, skip it: the order stays unfilled, so cancel it at 9:15."
 )
-_SIZING_NOTE = (
-    "Size each trade so a stop-out costs at most about 1% of your capital. All of these are shorts on the same "
-    "day, so a market-wide rally can stop several at once; if you take them all, risk about 0.5% on each."
-)
+# A risk level is how much of the capital one stop-out may cost; the calls are the same at every level.
+_RISK_SHARE = {"Conservative": 0.5, "Balanced": 1.0, "Aggressive": 2.0}
+
+
+def _sizing_note(risk_level: str) -> str:
+    share = _RISK_SHARE.get(risk_level, 1.0)
+    return (
+        f"{risk_level} risk: size each trade so a stop-out costs at most about {share:g}% of your capital. All of these are "
+        f"shorts on the same day, so a market-wide rally can stop several at once; if you take them all, risk about {share / 2:g}% on each."
+    )
 
 
 def _note_box(text: str) -> str:
@@ -625,7 +631,7 @@ def build_daily_digest_email(
             body_html.append(_side_heading(label, captions.get(side)))
             body_text.append(label.upper() + (f"\n{captions[side]}" if captions.get(side) else ""))
             if side == "sell" and horizon == 1:
-                guide = " ".join(part for part in (plan_note, _SIZING_NOTE) if part)
+                guide = " ".join(part for part in (plan_note, _sizing_note(risk_level)) if part)
                 body_html.append(_muted(guide))
                 body_text.append(guide)
             for signal in mine:

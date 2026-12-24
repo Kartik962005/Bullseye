@@ -1093,7 +1093,8 @@ def run_daily_prediction(
     if existing_run and existing_run.get("target_date") != target_date:
         existing_run = None
     # A run made by an older engine (or an older publishing rule) is replaced.
-    if existing_run and not str(existing_run.get("model_version") or "").startswith(f"{FORECAST_VERSION}-h"):
+    model_version = _engine_tag(horizon_days)
+    if existing_run and existing_run.get("model_version") != model_version:
         existing_run = None
     # So is one made from less than half the market (stored before _MIN_COVERAGE).
     if existing_run and existing_run.get("status") == "completed" and (
@@ -1108,7 +1109,6 @@ def run_daily_prediction(
         notifications = _send_daily_signal_emails(existing_run, signals, user_ids=user_ids) if send_email else []
         return {"model_run": existing_run, "signals": signals, "notifications": notifications, "cached": True}
 
-    model_version = f"{FORECAST_VERSION}-h{horizon_days}"
     run_id = str(uuid4())
     generated_at = _utc_now_iso()
     signal_rows: list[dict[str, Any]] = []
@@ -1118,7 +1118,6 @@ def run_daily_prediction(
     forecast_count = 0
     typical = None
     tracking: dict[str, list[str]] = {}
-    withheld: dict[str, int] = {}
     report = forecast_engine.load_report(horizon_days) or {}
 
     artifact = forecast_engine.load_artifact(horizon_days)
@@ -1135,7 +1134,6 @@ def run_daily_prediction(
         else:
             typical = round(forecast_engine.display_probability(float(predictions["p_beat"].median()), artifact.get("calibration")), 4)
             calls = _select_forecasts(predictions, risk_level, horizon_days, publish)
-            withheld = _withheld_by_risk(predictions, horizon_days, publish, calls)
             for index, (_, row) in enumerate(calls.iterrows(), 1):
                 signal_rows.append(_forecast_signal_row(row, horizon_days, artifact, run_id, index,
                                                         model_version, run_day, target_date, market, typical))
@@ -1188,7 +1186,7 @@ def run_daily_prediction(
             # untouched half of the test and over the latest sessions: what the
             # app quotes beside each list.
             "publish": publish,
-            "side_notes": _side_notes(publish, horizon_days, signal_rows, withheld, risk_level),
+            "side_notes": _side_notes(publish, horizon_days, signal_rows),
             "live_record": _live_forecast_record(horizon_days),
             # The calls each tested side would make, published or not; graded
             # into "tracked" once the window closes (see _grade_tracked_calls).
@@ -1205,9 +1203,24 @@ def run_daily_prediction(
 # ── Forecast engine ──────────────────────────────────────────────────────────
 
 _FORECAST_INPUT_CACHE: dict[str, Any] = {}
-# Every stored run carries this tag, and a run with any other tag is rebuilt.
+# Every stored run carries its engine's tag, and a run with any other tag is rebuilt.
 # v3.1: only calls whose strength held up out of sample are published.
-FORECAST_VERSION = "forecast-v3.1"
+# v4 (intraday): the model also reads how each stock usually moves between the open
+# and the close, and every risk level gets the whole tested list.
+FORECAST_VERSIONS = {1: "forecast-v4", 3: "forecast-v3.1", 5: "forecast-v3.1"}
+# Engines whose published calls the scorecard counts, newest first.
+_SCORED_VERSIONS = {1: ("forecast-v4", "forecast-v3.1"), 3: ("forecast-v3.1",), 5: ("forecast-v3.1",)}
+
+
+def _engine_tag(horizon: int) -> str:
+    """The tag of the engine now making a horizon's calls."""
+    return f"{FORECAST_VERSIONS[horizon]}-h{horizon}"
+
+
+def _scored_tags(horizon: int) -> list[str]:
+    return [f"{version}-h{horizon}" for version in _SCORED_VERSIONS[horizon]]
+
+
 # Enough daily bars for the 200-day average and the 52-week high.
 _FORECAST_HISTORY_DAYS = 560
 # Bars kept per stock for the features: the longest window (52-week high,
@@ -1372,8 +1385,10 @@ def _forecast_universe(artifact: dict[str, Any], run_day: date) -> pd.DataFrame:
     return predictions.merge(latest.drop(columns=["sector", "date", "close"]), on="ticker", how="left")
 
 
-# Risk level = how wide a range the reader accepts: Conservative keeps the
-# steadier 40% of stocks by forecast range, Balanced drops the widest 20%.
+# Only for an artifact without a tested publishing rule: a risk level is then how
+# wide a range the reader accepts, so Conservative keeps the steadier 40% of stocks
+# by forecast range and Balanced drops the widest 20%. With a rule, every level gets
+# the same calls (see _select_forecasts).
 _RISK_RANGE_QUANTILE = {"Conservative": 0.4, "Balanced": 0.8, "Aggressive": 1.0}
 _MAX_PER_SECTOR = 3
 
@@ -1417,7 +1432,7 @@ def _tracked_sessions(horizon: int) -> list[tuple[str, dict[str, Any]]]:
     cached = _RECENT_CACHE.get(horizon)
     if cached and (datetime.now(timezone.utc) - cached["at"]).total_seconds() < _RECENT_CACHE_SECONDS:
         return cached["rows"]
-    version = f"{FORECAST_VERSION}-h{horizon}"
+    version = _engine_tag(horizon)
     if supabase:
         try:
             response = (
@@ -1512,23 +1527,9 @@ def _would_be_calls(predictions: pd.DataFrame, horizon: int, publish: dict[str, 
     }
 
 
-def _side_count(calls: pd.DataFrame, side: str) -> int:
-    return int((calls["direction"] == side.upper()).sum()) if not calls.empty and "direction" in calls else 0
-
-
-def _withheld_by_risk(predictions: pd.DataFrame, horizon: int, publish: dict[str, Any] | None, calls: pd.DataFrame) -> dict[str, int]:
-    """How many of today's tested calls on each side this risk level left out for their wider range."""
-    if not publish:
-        return {}
-    tested = _select_forecasts(predictions, "Aggressive", horizon, publish)
-    return {side: missing for side in ("buy", "sell") if (missing := _side_count(tested, side) - _side_count(calls, side)) > 0}
-
-
-def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[dict[str, Any]],
-                withheld: dict[str, int] | None = None, risk_level: str | None = None) -> dict[str, str]:
-    """Why a side has no calls in this run: today's calls are all wider-range
-    stocks than the risk level accepts, nothing reached its tested bar today, it
-    slipped below the bar over the recent stretch, or even its strongest calls
+def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Why a side has no calls in this run: nothing reached its tested bar today,
+    it slipped below the bar over the recent stretch, or even its strongest calls
     tested too close to a coin toss. Shown in place of the list, and in the email."""
     if not publish:
         return {}
@@ -1540,14 +1541,6 @@ def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[
         buy = side == "buy"
         moved, versus = ("rose", "beat") if buy else ("fell", "lagged")
         rule = publish.get(side) or {}
-        if (withheld or {}).get(side) and _published_rule(publish, side):
-            count = withheld[side]
-            notes[side] = (
-                f"Today's {count} {side} call{'s' if count > 1 else ''} {'are' if count > 1 else 'is'} on "
-                f"{'stocks' if count > 1 else 'a stock'} with a wider likely range than the {risk_level or 'chosen'} list "
-                f"accepts. The Aggressive list shows {'them' if count > 1 else 'it'}; this list does not swap in weaker, untested calls."
-            )
-            continue
         if _published_rule(publish, side):
             tested = rule.get("confirmation") or {}
             notes[side] = (
@@ -1593,29 +1586,28 @@ def _select_forecasts(
     With a publishing rule (fitted out of sample by calibrate_publishing.py) a
     call must clear the side's tested cut-off, a side whose cut-off did not hold
     up publishes nothing, and the list is short: a few a day, two per sector.
-    The list is picked from every stock, exactly as it was tested; a risk level
-    then leaves out the calls with a wider range than it accepts, rather than
-    reaching past them for weaker calls that were never tested (those did worse
-    live: Balanced and Conservative earned less than the full list, Nov-Dec 2026).
+    The list is picked from every stock, exactly as it was tested, and is the same
+    at every risk level: the level sets how much of the capital one stop-out may
+    cost, not which calls are shown. Leaving out the calls with the widest ranges
+    took away the best of them: from Oct 2023 to Oct 2026 the whole list fell 61%
+    of the time and made 0.31% a trade after costs, while what Balanced kept fell
+    58%, made 0.07% and was empty on 23% of evenings. Letting each level pick its
+    own strongest calls did no better.
     Without a rule (an older artifact) the strongest of the day within the risk
     level's range are listed."""
     work = predictions.copy()
-    work["width"] = work["q90"] - work["q10"]
-    limit = work["width"].quantile(_RISK_RANGE_QUANTILE.get(risk_level, 0.8))
     if "rank_score" not in work.columns:
         work["rank_score"] = work["p_beat"]
     if publish is None:
-        work = work[work["width"] <= limit + 1e-12]
+        width = work["q90"] - work["q10"]
+        work = work[width <= width.quantile(_RISK_RANGE_QUANTILE.get(risk_level, 0.8)) + 1e-12]
         return _side_lists(work, work if horizon == 1 else work.iloc[0:0], MAX_SELECTED_SIGNALS, _MAX_PER_SECTOR)
     per_day = min(MAX_SELECTED_SIGNALS, int(publish.get("max_per_day") or MAX_SELECTED_SIGNALS))
     sector_cap = int(publish.get("sector_cap") or _MAX_PER_SECTOR)
     buy_rule, sell_rule = _published_rule(publish, "buy"), _published_rule(publish, "sell")
     buy_pool = work[work["p_beat"] >= buy_rule["cut"]] if buy_rule else work.iloc[0:0]
     sell_pool = work[work["p_beat"] <= sell_rule["cut"]] if sell_rule and horizon == 1 else work.iloc[0:0]
-    calls = _side_lists(buy_pool, sell_pool, per_day, sector_cap)
-    if calls.empty:
-        return calls
-    return calls[calls["width"] <= limit + 1e-12].reset_index(drop=True)
+    return _side_lists(buy_pool, sell_pool, per_day, sector_cap)
 
 
 def _side_lists(buy_pool: pd.DataFrame, sell_pool: pd.DataFrame, per_day: int, sector_cap: int) -> pd.DataFrame:
@@ -1730,10 +1722,13 @@ def _forecast_signal_row(row: pd.Series, horizon: int, artifact: dict[str, Any],
 _SCORECARD_SESSIONS = 5
 
 
-def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | None:
-    """The scorecard: how this engine's published calls for the horizon actually did.
+def _live_forecast_record(horizon: int, limit: int = 3000) -> dict[str, Any] | None:
+    """The scorecard: how the published calls for the horizon actually did, those
+    of the engine before this one included.
 
     A stock called in more than one risk level's list counts once per session.
+    A session whose list was made again by a newer engine before it opened counts
+    the newer list only: that is the one readers had when they could act on it.
     Each call is right when it beat (buy) or lagged (sell) the average Nifty 200
     stock, and separately records whether it rose (buy) or fell (sell), since
     that is what a reader checks, and how the printed sell plan did. The last
@@ -1741,15 +1736,16 @@ def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | No
     """
     if not supabase:
         return None
+    tags = _scored_tags(horizon)
     try:
         rows: list[dict[str, Any]] = []
         # PostgREST returns at most 1,000 rows a request; read in pages.
         for start in range(0, limit, 300):
             page = (
                 supabase.table(SIGNALS_TABLE)
-                .select("id,symbol,direction,target_date")
+                .select("id,symbol,direction,target_date,model_version")
                 .eq("setup_type", "forecast")
-                .eq("model_version", f"{FORECAST_VERSION}-h{horizon}")
+                .in_("model_version", tags)
                 .order("target_date", desc=True)
                 .order("id")
                 .range(start, min(start + 300, limit) - 1)
@@ -1759,9 +1755,13 @@ def _live_forecast_record(horizon: int, limit: int = 900) -> dict[str, Any] | No
             rows.extend(batch)
             if len(batch) < 300:
                 break
+        newest: dict[str, int] = {}
+        for row in rows:
+            newest[row["target_date"]] = min(newest.get(row["target_date"], len(tags)), tags.index(row["model_version"]))
         unique: dict[tuple[str, str, str], dict[str, Any]] = {}
         for row in rows:
-            unique.setdefault((row["target_date"], row["symbol"], row["direction"]), row)
+            if tags.index(row["model_version"]) == newest[row["target_date"]]:
+                unique.setdefault((row["target_date"], row["symbol"], row["direction"]), row)
         by_id = {row["id"]: row for row in unique.values()}
         ids = list(by_id)
         outcomes: list[dict[str, Any]] = []
@@ -2776,14 +2776,14 @@ def _grade_forecast(
 
 def _runs_to_track(review_day: date) -> list[dict[str, Any]]:
     """Recent runs whose would-be calls are not graded yet (id, first session, horizon, tracking)."""
-    prefix = f"{FORECAST_VERSION}-h"
+    tags = [_engine_tag(horizon) for horizon in HORIZONS]
     if supabase:
         try:
             response = (
                 supabase.table(MODEL_RUNS_TABLE)
                 .select("id,target_date,market,horizon:summary->horizon_days,tracking:summary->tracking,tracked:summary->tracked")
                 .eq("risk_level", DEFAULT_RISK_LEVEL)
-                .like("model_version", f"{prefix}%")
+                .in_("model_version", tags)
                 .lte("target_date", review_day.isoformat())
                 .order("target_date", desc=True)
                 .limit(60)
@@ -2799,7 +2799,7 @@ def _runs_to_track(review_day: date) -> list[dict[str, Any]]:
              "horizon": (r.get("summary") or {}).get("horizon_days"),
              "tracking": (r.get("summary") or {}).get("tracking"), "tracked": (r.get("summary") or {}).get("tracked")}
             for r in _MEMORY_RUNS
-            if r.get("risk_level") == DEFAULT_RISK_LEVEL and str(r.get("model_version") or "").startswith(prefix)
+            if r.get("risk_level") == DEFAULT_RISK_LEVEL and r.get("model_version") in tags
             and r["target_date"] <= review_day.isoformat()
         ]
     return [row for row in rows if row.get("tracking") and not row.get("tracked")]
@@ -2949,7 +2949,7 @@ def _refresh_live_records() -> int:
         record = _live_forecast_record(horizon)
         if record is None:
             continue
-        version = f"{FORECAST_VERSION}-h{horizon}"
+        version = _engine_tag(horizon)
         if supabase:
             rows = getattr(
                 supabase.table(MODEL_RUNS_TABLE).select("id,summary").eq("model_version", version)

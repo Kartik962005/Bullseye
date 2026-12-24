@@ -73,6 +73,21 @@ MARKET = [
 ]
 CLASSIFIER_FEATURES = STOCK_BASE + RELATIVE + RANK_FEATURES
 FORECAST_FEATURES = CLASSIFIER_FEATURES + MARKET
+# How a stock tends to trade: its trailing average overnight move (previous close
+# to open) and day move (open to close), how often each goes one way, where it
+# closes in the day's range, how far it trades from the open, and its usual size.
+# Each is ranked against the other stocks that day. A stock that keeps opening
+# higher tends to give it back by the close.
+HABITS = [
+    *(f"on_{n}" for n in (5, 10, 20, 60, 120, 250)),
+    *(f"id_{n}" for n in (5, 10, 20, 60, 120, 250)),
+    *(f"id_down_{n}" for n in (20, 60, 120)),
+    *(f"on_up_{n}" for n in (20, 60, 120)),
+    *(f"on_less_id_{n}" for n in (20, 60, 250)),
+    "max20", "min20", "skew60", "traded_value20", "price_impact20",
+    "close_loc5", "close_loc20", "up_down_volume20", "above_open20", "below_open20",
+]
+HABIT_FEATURES = [f"habit_{name}" for name in HABITS]
 
 
 # ── Universe ──────────────────────────────────────────────────────────────────
@@ -159,6 +174,41 @@ def _rescale_history(raw: pd.DataFrame) -> pd.DataFrame:
     return raw.assign(**prices, volume=raw["volume"] / scale)
 
 
+def _habits(f: pd.DataFrame) -> dict[str, pd.Series]:
+    """One stock's trailing habits, before they are ranked against the other stocks."""
+    open_, high, low = (f[name].astype(float) for name in ("open", "high", "low"))
+    close, volume = f["close"].astype(float), f["volume"].astype(float)
+    # Clipped so one corporate action or bad bar cannot swamp a long average.
+    overnight = (open_ / close.shift(1) - 1).clip(-0.2, 0.2)
+    day = (close / open_ - 1).clip(-0.25, 0.25)
+    move = close.pct_change().clip(-0.3, 0.3)
+    place = (close - low) / (high - low).replace(0, np.nan)
+    value = close * volume
+
+    def average(series: pd.Series, n: int, least: int | None = None) -> pd.Series:
+        return series.rolling(n, min_periods=least or max(4, int(n * 0.7))).mean()
+
+    out: dict[str, pd.Series] = {}
+    for n in (5, 10, 20, 60, 120, 250):
+        out[f"on_{n}"], out[f"id_{n}"] = average(overnight, n), average(day, n)
+    for n in (20, 60, 120):
+        out[f"id_down_{n}"] = average((day < 0).astype(float).where(day.notna()), n)
+        out[f"on_up_{n}"] = average((overnight > 0).astype(float).where(overnight.notna()), n)
+    for n in (20, 60, 250):
+        out[f"on_less_id_{n}"] = out[f"on_{n}"] - out[f"id_{n}"]
+    out["max20"] = move.rolling(20, min_periods=15).max()
+    out["min20"] = move.rolling(20, min_periods=15).min()
+    out["skew60"] = move.rolling(60, min_periods=40).skew()
+    out["traded_value20"] = average(value, 20, 15)
+    out["price_impact20"] = average(move.abs() / value.replace(0, np.nan), 20, 15)
+    out["close_loc5"], out["close_loc20"] = average(place, 5, 3), average(place, 20, 14)
+    up = volume.where(move > 0, 0.0).rolling(20, min_periods=15).sum()
+    down = volume.where(move < 0, 0.0).rolling(20, min_periods=15).sum()
+    out["up_down_volume20"] = np.log((up + 1) / (down + 1))
+    out["above_open20"], out["below_open20"] = average(high / open_ - 1, 20, 15), average(1 - low / open_, 20, 15)
+    return out
+
+
 def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
     raw = _clean_raw(raw)
     if len(raw) < MIN_HISTORY_BARS:
@@ -213,6 +263,7 @@ def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
         # The stock is skipped for 60 sessions after a price jump.
         "anomaly": f["jump"].astype(float).rolling(60, min_periods=1).max(),
         "_ret21": close / close.shift(20) - 1,
+        **{f"_{name}": series for name, series in _habits(f).items()},
     })
 
 
@@ -275,6 +326,8 @@ def forecast_frame(
     by_date = df.groupby("date")
     for name in RANKED:
         df[f"rank_{name}"] = by_date[name].rank(pct=True)
+    habits = by_date[[f"_{name}" for name in HABITS]].rank(pct=True).set_axis(HABIT_FEATURES, axis=1)
+    df = pd.concat([df, habits], axis=1)
 
     df = df.sort_values(["ticker", "date"]).reset_index(drop=True)
     if horizons:
@@ -474,8 +527,10 @@ def load_artifact(horizon: int) -> dict[str, Any] | None:
             import joblib
 
             artifact = joblib.load(path)
-            if list(artifact.get("features") or []) != FORECAST_FEATURES:
-                raise ValueError("forecast artifact features do not match this code")
+            # Every feature the models were trained on must be one this code builds.
+            missing = set(artifact.get("features") or ["(none listed)"]) - set(FORECAST_FEATURES + HABIT_FEATURES)
+            if missing:
+                raise ValueError(f"forecast artifact features do not match this code: {sorted(missing)[:3]}")
             print(f"[Forecast] Loaded {horizon}-day forecast models from {path.name}.")
         except FileNotFoundError:
             print(f"[Forecast] No {horizon}-day forecast models at {path}.")

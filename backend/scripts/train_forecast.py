@@ -1,21 +1,23 @@
 """Train and test the daily forecast engine (Nifty 200, horizons 1 / 3 / 5 sessions).
 
 For each horizon, from the next open to the close of session h:
-  * P(stock beats the average Nifty 200 stock): an ensemble of two boosted-tree
-    models and a logistic regression on rank features, averaged and isotonic-
-    calibrated. A single boosted model is scored alongside as the baseline.
+  * P(stock beats the average Nifty 200 stock), isotonic-calibrated. Compared: an
+    ensemble of two boosted-tree models and a logistic regression on rank features,
+    a single boosted model as the baseline and, for intraday calls, that model with
+    each stock's habits added, averaged over five seeds.
   * The 10th / 50th / 90th percentile of the stock's return (the likely range).
 
 Walk-forward: train on everything before a cutoff (embargo of h sessions so no
 label overlaps the test window), predict the next 120 sessions, repeat. Every
 reported number is out of sample. The out-of-sample period is split in two:
-  * selection half: picks single vs ensemble and fits the range widening;
+  * selection half: picks the classifier and fits the range widening;
   * confirmation half: untouched, and the numbers the app quotes.
 
     cd backend
     python scripts/build_forecast_universe.py     # once, or to refresh prices
-    python scripts/train_forecast.py
+    python scripts/train_forecast.py              # or: --h 1 for one horizon only
     python scripts/calibrate_ranges.py            # then correct the middle and range
+    python scripts/calibrate_publishing.py --write
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from sklearn.preprocessing import StandardScaler  # noqa: E402
 from app.services.daily_signal_engine.forecast import (  # noqa: E402
     CLASSIFIER_FEATURES,
     FORECAST_FEATURES,
+    HABIT_FEATURES,
     HORIZONS,
     QUANTILES,
     RANK_FEATURES,
@@ -64,35 +67,75 @@ BUCKET_EDGES = [0.0, 0.42, 0.45, 0.48, 0.50, 0.52, 0.55, 0.58, 1.0001]
 LINEAR_FEATURES = RANK_FEATURES + ["ret5_vs_sector", "ret20_vs_sector", "rel_strength", "vol_regime", "dist_52w_high", "close_to_sma200"]
 # Approximate round-trip costs, for the reported after-cost figures only.
 COST = {1: 0.0006, 3: 0.0025, 5: 0.0025}
+# Which 10% of the rows stops a boosted model's training depends on its seed, and so
+# does part of its ranking. Averaging a few seeds removes that share of the noise.
+HABIT_SEEDS = (7, 11, 23, 31, 47)
 
 
-def _members():
-    return [
-        (lambda: HistGradientBoostingClassifier(
-            learning_rate=0.04, max_iter=250, max_leaf_nodes=15, min_samples_leaf=800, l2_regularization=3.0,
-            early_stopping=True, validation_fraction=0.1, random_state=7), CLASSIFIER_FEATURES),
-        (lambda: HistGradientBoostingClassifier(
+def oos_cache(h: int) -> str:
+    """Where the chosen classifier's out-of-sample predictions are kept for calibrate_publishing.py."""
+    return os.path.join(_HERE, f"oos_forecast_h{h}.pkl")
+
+
+def chosen_horizons() -> list[int]:
+    """Every horizon, or only those named with --h."""
+    only = {int(sys.argv[i + 1]) for i, arg in enumerate(sys.argv[:-1]) if arg == "--h"}
+    return [h for h in HORIZONS if not only or h in only]
+
+
+def _boosted(seed: int = 7) -> HistGradientBoostingClassifier:
+    return HistGradientBoostingClassifier(
+        learning_rate=0.04, max_iter=250, max_leaf_nodes=15, min_samples_leaf=800, l2_regularization=3.0,
+        early_stopping=True, validation_fraction=0.1, random_state=seed)
+
+
+def candidates(h: int) -> dict[str, list[tuple[str, list[str]]]]:
+    """The classifiers compared for a horizon, as the models each one averages.
+
+    "habits" is for intraday calls only: what it adds describes how a stock moves
+    between the open and the close. In Dec 2026 it ranked the 200 stocks better
+    than "single" on both halves of the test (daily rank correlation 8.1% against
+    6.7%, then 8.3% against 7.2%; t of 5.0 and 4.0 on the difference).
+    """
+    out = {
+        "ensemble": [("boosted", CLASSIFIER_FEATURES), ("deeper", CLASSIFIER_FEATURES), ("linear", LINEAR_FEATURES)],
+        "single": [("boosted", CLASSIFIER_FEATURES)],
+    }
+    if h == 1:
+        out["habits"] = [(f"boosted {seed}", CLASSIFIER_FEATURES + HABIT_FEATURES) for seed in HABIT_SEEDS]
+    return out
+
+
+def _make(name: str):
+    if name == "deeper":
+        return HistGradientBoostingClassifier(
             learning_rate=0.03, max_iter=300, max_leaf_nodes=31, min_samples_leaf=1500, l2_regularization=5.0,
-            max_features=0.6, early_stopping=True, validation_fraction=0.1, random_state=11), CLASSIFIER_FEATURES),
-        (lambda: make_pipeline(StandardScaler(), LogisticRegression(C=0.05, max_iter=1000)), LINEAR_FEATURES),
-    ]
+            max_features=0.6, early_stopping=True, validation_fraction=0.1, random_state=11)
+    if name == "linear":
+        return make_pipeline(StandardScaler(), LogisticRegression(C=0.05, max_iter=1000))
+    return _boosted(*(int(seed) for seed in name.split()[1:]))
 
 
-def fit_classifiers(train: pd.DataFrame, h: int) -> tuple[EnsembleClassifier, EnsembleClassifier]:
-    """Ensemble and single-model baseline, both calibrated on the last 15% of training days."""
+def fit_classifiers(train: pd.DataFrame, h: int, names: list[str] | None = None) -> dict[str, EnsembleClassifier]:
+    """The named candidates (all of them by default), each calibrated on the last 15% of training days."""
     label = (train[f"excess_{h}"] > 0).astype(int)
     dates = sorted(train["date"].unique())
     cut = dates[int(len(dates) * 0.85)]
     base = train["date"] < cut
-    fitted = [(make().fit(train.loc[base, cols], label[base]), cols) for make, cols in _members()]
     cal = train.loc[~base]
     cal_y = label[~base]
-
-    def calibrated(members):
-        raw = np.mean([m.predict_proba(cal[cols])[:, 1] for m, cols in members], axis=0)
-        return EnsembleClassifier(members, IsotonicRegression(out_of_bounds="clip").fit(raw, cal_y))
-
-    return calibrated(fitted), calibrated(fitted[:1])
+    fitted: dict[str, tuple] = {}
+    out = {}
+    for candidate, members in candidates(h).items():
+        if names and candidate not in names:
+            continue
+        for name, cols in members:
+            if name not in fitted:
+                fitted[name] = (_make(name).fit(train.loc[base, cols], label[base]), cols)
+        models = [fitted[name] for name, _ in members]
+        raw = np.mean([m.predict_proba(cal[cols])[:, 1] for m, cols in models], axis=0)
+        out[candidate] = EnsembleClassifier(models, IsotonicRegression(out_of_bounds="clip").fit(raw, cal_y))
+    return out
 
 
 def fit_quantiles(train: pd.DataFrame, h: int) -> dict[str, HistGradientBoostingRegressor]:
@@ -115,12 +158,10 @@ def walk_forward(data: pd.DataFrame, h: int) -> pd.DataFrame:
         test_dates = set(dates[start:start + STEP_DAYS])
         train = data[data["date"] <= dates[max(0, start - h - 1)]]
         test = data[data["date"].isin(test_dates)].copy()
-        ensemble, single = fit_classifiers(train, h)
         qs = fit_quantiles(train, h)
-        test["p_ens"] = ensemble.predict_proba(test)[:, 1]
-        test["s_ens"] = ensemble.score(test)
-        test["p_single"] = single.predict_proba(test)[:, 1]
-        test["s_single"] = single.score(test)
+        for name, model in fit_classifiers(train, h).items():
+            test[f"p_{name}"] = model.predict_proba(test)[:, 1]
+            test[f"s_{name}"] = model.score(test)
         q = np.column_stack([qs[str(level)].predict(test[FORECAST_FEATURES]) for level in QUANTILES])
         test["raw_q10"], test["raw_q50"], test["raw_q90"] = np.sort(q, axis=1).T
         pieces.append(test)
@@ -216,7 +257,7 @@ def main() -> None:
           f"({df['date'].min()}..{df['date'].max()})", flush=True)
     os.makedirs(ARTIFACT_DIR, exist_ok=True)
 
-    for h in HORIZONS:
+    for h in chosen_horizons():
         data = df.dropna(subset=[f"fwd_{h}", f"excess_{h}"]).reset_index(drop=True)
         print(f"\n=== {h}-session horizon: walk-forward on {len(data):,} rows", flush=True)
         oos = walk_forward(data, h)
@@ -224,11 +265,11 @@ def main() -> None:
         split = oos_days[len(oos_days) // 2]
         select, confirm = oos[oos["date"] < split], oos[oos["date"] >= split]
 
-        candidates = {"ensemble": ("p_ens", "s_ens"), "single": ("p_single", "s_single")}
-        selection = {name: list_stats(select, h, *cols) for name, cols in candidates.items()}
+        selection = {name: list_stats(select, h, f"p_{name}", f"s_{name}") for name in candidates(h)}
         # Pick on the selection half only: the stronger combined buy + sell evidence.
         chosen = max(selection, key=lambda n: selection[n]["buy"]["t_stat"] + selection[n]["sell"]["t_stat"])
-        p_col, s_col = candidates[chosen]
+        p_col, s_col = f"p_{chosen}", f"s_{chosen}"
+        oos[["date", "ticker", "sector", f"fwd_{h}", f"excess_{h}"]].assign(p=oos[p_col], s=oos[s_col]).to_pickle(oos_cache(h))
         scale = fit_range_scale(select, h)
         confirmed = list_stats(confirm, h, p_col, s_col)
         report = {
@@ -249,11 +290,11 @@ def main() -> None:
             print(f"   said {b['mean_p']:.3f} -> beat {b['actual_beat_rate']:.3f}  (n={b['samples']})")
 
         print("  fitting final models on all data ...", flush=True)
-        ensemble, single = fit_classifiers(data, h)
+        used = {name for _, cols in candidates(h)[chosen] for name in cols}
         artifact = {
             "horizon_days": h,
-            "features": list(FORECAST_FEATURES),
-            "classifier": ensemble if chosen == "ensemble" else single,
+            "features": [name for name in FORECAST_FEATURES + HABIT_FEATURES if name in used or name in FORECAST_FEATURES],
+            "classifier": fit_classifiers(data, h, [chosen])[chosen],
             "quantiles": fit_quantiles(data, h),
             "range_scale": scale,
             "calibration": report["calibration"],

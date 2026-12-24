@@ -149,7 +149,7 @@ class RunTests(unittest.TestCase):
 
         def tonight(used):
             run = {"id": "r1", "target_date": "2026-12-24", "status": "completed", "universe_size": 200,
-                   "filtered_count": used, "selected_count": 0, "model_version": f"{dts.FORECAST_VERSION}-h1"}
+                   "filtered_count": used, "selected_count": 0, "model_version": dts._engine_tag(1)}
             with mock.patch.object(dts, "_session_complete", return_value=True), \
                  mock.patch.object(dts, "_last_completed_session", return_value=date(2026, 12, 23)), \
                  mock.patch.object(dts, "_find_existing_run", return_value=run), \
@@ -162,6 +162,35 @@ class RunTests(unittest.TestCase):
         self.assertTrue(tonight(196)["cached"])
         with self.assertRaisesRegex(RuntimeError, "Only 13 of 200"):
             tonight(13)
+
+    def test_a_list_from_the_engine_before_is_built_again_for_its_horizon_only(self):
+        from datetime import date
+
+        def stored(signal_type, tag):
+            run = {"id": "r1", "target_date": "2026-12-28", "status": "completed", "universe_size": 200,
+                   "filtered_count": 197, "selected_count": 0, "model_version": tag}
+            with mock.patch.object(dts, "_session_complete", return_value=True), \
+                 mock.patch.object(dts, "_last_completed_session", return_value=date(2026, 12, 24)), \
+                 mock.patch.object(dts, "_find_existing_run", return_value=run), \
+                 mock.patch.object(dts, "_load_signals_for_run", return_value=[]), \
+                 mock.patch.object(dts, "_live_forecast_record", return_value=None), \
+                 mock.patch.object(dts, "_tracked_sessions", return_value=[]), \
+                 mock.patch.object(dts.forecast_engine, "load_artifact", return_value={"calibration": []}), \
+                 mock.patch.object(dts, "_forecast_universe", side_effect=RuntimeError("built again")):
+                return dts.run_daily_prediction(signal_type=signal_type, target_day=date(2026, 12, 28))
+
+        with self.assertRaisesRegex(RuntimeError, "built again"):
+            stored("1-day", "forecast-v3.1-h1")
+        self.assertTrue(stored("1-day", "forecast-v4-h1")["cached"])
+        self.assertTrue(stored("3-day", "forecast-v3.1-h3")["cached"])
+
+    def test_the_sizing_line_follows_the_risk_level(self):
+        from app.services.daily_signal_engine.email_generation import _sizing_note
+
+        self.assertIn("Conservative risk: size each trade so a stop-out costs at most about 0.5% of your capital", _sizing_note("Conservative"))
+        self.assertIn("about 1% of your capital", _sizing_note("Balanced"))
+        self.assertIn("risk about 0.5% on each", _sizing_note("Balanced"))
+        self.assertIn("about 2% of your capital", _sizing_note("Aggressive"))
 
     def test_five_day_window_skips_weekends_and_holidays(self):
         from datetime import date

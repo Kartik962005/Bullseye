@@ -39,6 +39,39 @@ class ForecastFrameTests(unittest.TestCase):
         self.assertAlmostEqual(df.loc[df["date"] == day, "excess_3"].mean(), 0.0, places=12)
         self.assertTrue(df["rank_ret5"].between(0, 1).all())
 
+    def test_habits_rank_how_each_stock_usually_moves(self):
+        # S0 opens higher every morning and gives it back by the close; S1 does the opposite.
+        for name, step in (("S0.NS", 0.01), ("S1.NS", -0.01)):
+            f = self.frames[name]
+            f["open"] = f["close"].shift(1).fillna(f["close"].iloc[0]) * (1 + step)
+            f["high"], f["low"] = f[["open", "close"]].max(axis=1) * 1.002, f[["open", "close"]].min(axis=1) * 0.998
+        df = fc.forecast_frame(self.frames, self.index)
+        last = df[df["date"] == df["date"].max()].set_index("ticker")
+        self.assertFalse(last[fc.HABIT_FEATURES].isna().any().any())
+        self.assertEqual(last["habit_on_60"].idxmax(), "S0.NS")
+        self.assertEqual(last["habit_id_60"].idxmin(), "S0.NS")
+        self.assertEqual(last["habit_id_60"].idxmax(), "S1.NS")
+        self.assertTrue(last[fc.HABIT_FEATURES].stack().between(0, 1).all())
+
+    def test_a_model_may_use_habits_but_nothing_this_code_does_not_build(self):
+        import joblib
+        import tempfile
+        from pathlib import Path
+
+        def load(features):
+            with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(fc, "ARTIFACT_DIR", Path(folder)):
+                joblib.dump({"features": features}, Path(folder) / "forecast_h1.joblib")
+                fc._ARTIFACTS.clear()
+                try:
+                    return fc.load_artifact(1)
+                finally:
+                    fc._ARTIFACTS.clear()
+
+        self.assertIsNotNone(load(fc.FORECAST_FEATURES))
+        self.assertIsNotNone(load(fc.FORECAST_FEATURES + fc.HABIT_FEATURES))
+        self.assertIsNone(load(fc.FORECAST_FEATURES + ["moon_phase"]))
+        self.assertIsNone(load([]))
+
     def test_weekend_bars_are_ignored(self):
         frames = {t: f.copy() for t, f in self.frames.items()}
         extra = frames["S0.NS"].iloc[[-1]].copy()
@@ -62,8 +95,9 @@ class ForecastFrameTests(unittest.TestCase):
         live_frames = {t: f[f["date"] <= cut] for t, f in self.frames.items()}
         live = fc.forecast_frame(live_frames, self.index[self.index["date"] <= cut])
         day = cut.strftime("%Y-%m-%d")
-        a = train[train["date"] == day].set_index("ticker")[fc.FORECAST_FEATURES].sort_index()
-        b = live[live["date"] == day].set_index("ticker")[fc.FORECAST_FEATURES].sort_index()
+        every = fc.FORECAST_FEATURES + fc.HABIT_FEATURES
+        a = train[train["date"] == day].set_index("ticker")[every].sort_index()
+        b = live[live["date"] == day].set_index("ticker")[every].sort_index()
         self.assertEqual(len(a), 6)
         pd.testing.assert_frame_equal(a, b, check_exact=False, rtol=1e-9)
 
@@ -71,8 +105,9 @@ class ForecastFrameTests(unittest.TestCase):
         full = fc.forecast_frame(self.frames, self.index)
         trimmed = fc.forecast_frame(self.frames, self.index, keep_last=dts._FORECAST_LIVE_ROWS)
         day = full["date"].max()
-        a = full[full["date"] == day].set_index("ticker")[fc.FORECAST_FEATURES].sort_index()
-        b = trimmed[trimmed["date"] == day].set_index("ticker")[fc.FORECAST_FEATURES].sort_index()
+        every = fc.FORECAST_FEATURES + fc.HABIT_FEATURES
+        a = full[full["date"] == day].set_index("ticker")[every].sort_index()
+        b = trimmed[trimmed["date"] == day].set_index("ticker")[every].sort_index()
         self.assertEqual(len(a), 6)
         pd.testing.assert_frame_equal(a, b, check_exact=False, rtol=1e-9)
         self.assertLessEqual(len(trimmed), 6 * dts._FORECAST_LIVE_ROWS)
@@ -325,7 +360,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("rose 58%", notes["buy"])
         self.assertEqual(dts._side_notes(publish, 3, [{"direction": "BUY"}]), {})
 
-    def test_risk_levels_only_leave_out_tested_calls_never_add_weaker_ones(self):
+    def test_every_risk_level_gets_the_whole_tested_list(self):
         preds = pd.DataFrame({
             "ticker": [f"T{i}.NS" for i in range(6)], "sector": [f"S{i}" for i in range(6)],
             # T0 and T1 are the day's strongest sells but have the widest ranges.
@@ -333,17 +368,9 @@ class SelectionTests(unittest.TestCase):
             "q10": [-0.08, -0.07, -0.01, -0.01, -0.01, -0.01], "q90": [0.08, 0.07, 0.01, 0.01, 0.01, 0.01],
         })
         publish = {"max_per_day": 3, "sector_cap": 2, "sell": self.rule(0.46)}
-        tested = dts._select_forecasts(preds, "Aggressive", horizon=1, publish=publish)
-        self.assertEqual(list(tested["ticker"]), ["T0.NS", "T1.NS", "T2.NS"])
-        conservative = dts._select_forecasts(preds, "Conservative", horizon=1, publish=publish)
-        # T3 and T4 also pass the cut-off but were not in the tested list, so they do not step in.
-        self.assertEqual(list(conservative["ticker"]), ["T2.NS"])
-        self.assertEqual(dts._withheld_by_risk(preds, 1, publish, conservative), {"sell": 2})
-        only_wide = preds.assign(q10=[-0.08, -0.07, -0.06, -0.01, -0.01, -0.01], q90=[0.08, 0.07, 0.06, 0.01, 0.01, 0.01])
-        none_left = dts._select_forecasts(only_wide, "Conservative", horizon=1, publish=publish)
-        self.assertTrue(none_left.empty)
-        note = dts._side_notes(publish, 1, [], dts._withheld_by_risk(only_wide, 1, publish, none_left), "Conservative")["sell"]
-        self.assertIn("Today's 3 sell calls are on stocks with a wider likely range than the Conservative list accepts", note)
+        for level in ("Conservative", "Balanced", "Aggressive"):
+            listed = dts._select_forecasts(preds, level, horizon=1, publish=publish)
+            self.assertEqual(list(listed["ticker"]), ["T0.NS", "T1.NS", "T2.NS"], level)
 
     def test_the_daily_cap_applies_to_each_side(self):
         preds = pd.DataFrame({
@@ -455,7 +482,7 @@ class RecentRecordTests(unittest.TestCase):
 
     def test_would_be_calls_are_graded_once_their_window_closes(self):
         run = {"id": "r1", "run_date": "2026-10-29", "target_date": "2026-10-30", "market": "NSE",
-               "risk_level": dts.DEFAULT_RISK_LEVEL, "model_version": f"{dts.FORECAST_VERSION}-h1",
+               "risk_level": dts.DEFAULT_RISK_LEVEL, "model_version": dts._engine_tag(1),
                "summary": {"horizon_days": 1, "tracking": {"sell": ["AAA.NS", "BBB.NS"]}}}
         day = pd.Timestamp("2026-10-30")
         history = {

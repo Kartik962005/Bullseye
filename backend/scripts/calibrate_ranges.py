@@ -13,7 +13,7 @@ about +0.35%). This script:
      artifacts and reports.
 
     cd backend
-    python scripts/calibrate_ranges.py
+    python scripts/calibrate_ranges.py            # or: --h 1 for one horizon only
 """
 from __future__ import annotations
 
@@ -28,10 +28,12 @@ import pandas as pd
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _BACKEND = os.path.dirname(_HERE)
 sys.path.insert(0, _BACKEND)
+sys.path.insert(0, _HERE)
 
 from sklearn.ensemble import HistGradientBoostingRegressor  # noqa: E402
 
 from app.services.daily_signal_engine.forecast import FORECAST_FEATURES, HORIZONS, QUANTILES, calibrate_range, forecast_frame  # noqa: E402
+from train_forecast import chosen_horizons  # noqa: E402
 
 ARTIFACT_DIR = os.path.join(_BACKEND, "app", "services", "daily_signal_engine", "artifacts")
 WINDOW_DAYS = 500
@@ -101,7 +103,7 @@ def main() -> None:
     df = forecast_frame(frames["price_frames"], frames["index_frame"], horizons=HORIZONS)
     df = df[df["anomaly"] <= 0]
     dates = sorted(df["date"].unique())
-    for h in HORIZONS:
+    for h in chosen_horizons():
         data = df.dropna(subset=[f"fwd_{h}"])
         data = data[data[f"fwd_{h}"].abs() < 0.45]
         oos = fold_quantiles(data, dates, h)

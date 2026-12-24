@@ -197,7 +197,8 @@ class PlanTargetGradingTests(unittest.TestCase):
         self.assertNotIn("plan_target", result)
 
     def test_the_scorecard_counts_targets(self):
-        signals = [{"id": f"s{i}", "symbol": f"S{i}", "direction": "SELL", "target_date": "2026-12-23"} for i in range(3)]
+        signals = [{"id": f"s{i}", "symbol": f"S{i}", "direction": "SELL", "target_date": "2026-12-23",
+                    "model_version": dts._engine_tag(1)} for i in range(3)]
         outcomes = [
             {"stock_signal_id": "s0", "outcome": "WIN", "realized_r": 1.0, "notes": {"moved": True, "plan": "target", "plan_pct": 2.85}},
             {"stock_signal_id": "s1", "outcome": "LOSS", "realized_r": -1.0, "notes": {"moved": False, "plan": "stopped", "plan_pct": -3.15}},
@@ -223,13 +224,26 @@ class PlanTargetGradingTests(unittest.TestCase):
         self.assertEqual((record["plan"]["taken"], record["plan"]["targets"], record["plan"]["stopped"]), (3, 1, 1))
         self.assertAlmostEqual(record["sessions"][0]["plan_avg_pct"], round((2.85 - 3.15 + 0.85) / 3, 3))
 
+        # Calls made by the engine before count too, but a list that was made
+        # again before its session opened counts as it stood at the open.
+        signals[:] = [
+            {"id": "s0", "symbol": "S0", "direction": "SELL", "target_date": "2026-12-28", "model_version": "forecast-v4-h1"},
+            {"id": "s1", "symbol": "S1", "direction": "SELL", "target_date": "2026-12-28", "model_version": "forecast-v3.1-h1"},
+            {"id": "s2", "symbol": "S2", "direction": "SELL", "target_date": "2026-12-24", "model_version": "forecast-v3.1-h1"},
+        ]
+        outcomes[:] = [outcome for outcome in outcomes if outcome["stock_signal_id"] != "s1"]
+        with mock.patch.object(dts, "supabase", Client()):
+            record = dts._live_forecast_record(1)
+        self.assertEqual(record["since"], "2026-12-24")
+        self.assertEqual([[call["symbol"] for call in session["calls"]] for session in record["sessions"]], [["S0"], ["S2"]])
+
 
 class ScorecardRefreshTests(unittest.TestCase):
     def test_runs_on_screen_get_the_latest_scorecard(self):
         session = dts._current_session_date().isoformat()
         runs = [
-            {"id": "a", "model_version": f"{dts.FORECAST_VERSION}-h1", "target_date": session, "summary": {"live_record": {"calls": 1}}},
-            {"id": "b", "model_version": f"{dts.FORECAST_VERSION}-h1", "target_date": "2020-01-01", "summary": {"live_record": {"calls": 1}}},
+            {"id": "a", "model_version": dts._engine_tag(1), "target_date": session, "summary": {"live_record": {"calls": 1}}},
+            {"id": "b", "model_version": dts._engine_tag(1), "target_date": "2020-01-01", "summary": {"live_record": {"calls": 1}}},
         ]
         fresh = {"calls": 12, "sessions": [{"date": "2026-11-04"}]}
         with mock.patch.object(dts, "supabase", None), mock.patch.object(dts, "_MEMORY_RUNS", runs), \
