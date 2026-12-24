@@ -43,7 +43,8 @@ async function fromSupabase(): Promise<Raw[]> {
   const page = async (start: number): Promise<Raw[]> => {
     const response = await fetch(
       `${url}/rest/v1/stock_snapshot?select=${Object.values(COLUMNS).join(',')}&order=symbol&limit=${PAGE}&offset=${start}`,
-      { headers: { apikey: key, Authorization: `Bearer ${key}` }, cache: 'no-store', signal: AbortSignal.timeout(15000) },
+      // This header only: that is how Supabase's newer public keys are to be sent.
+      { headers: { apikey: key }, cache: 'no-store', signal: AbortSignal.timeout(15000) },
     );
     if (!response.ok) throw new Error(`The market table answered ${response.status}`);
     return response.json();
