@@ -96,7 +96,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     captureUtm();
-    if (/[?&#](code|access_token)=/.test(window.location.search + window.location.hash)) {
+    const back = window.location.search + window.location.hash;
+    if (/[?&#]error_description=/.test(back)) {
+      // Turned back on Google's page, or an old link from an email. Said a moment
+      // later, when the page is up and its message line is listening.
+      const said = /error_code=otp_expired/.test(back)
+        ? 'That link has expired or was used already. Try signing in, or create the account again.'
+        : 'That sign-in was not finished. You can try again whenever you like.';
+      window.setTimeout(() => say(said), 600);
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    } else if (/[?&#](code|access_token)=/.test(back)) {
       try {
         if (sessionStorage.getItem(NEXT_KEY) === 'emails') next.current = 'emails';
       } catch {

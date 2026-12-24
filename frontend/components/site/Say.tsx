@@ -13,10 +13,12 @@ export function Say() {
   useEffect(() => {
     let timer = 0;
     const show = (event: Event) => {
-      setText((event as CustomEvent<string>).detail);
+      const said = (event as CustomEvent<string>).detail;
+      setText(said);
       setOn(true);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setOn(false), 3400);
+      // Long enough to read.
+      timer = window.setTimeout(() => setOn(false), Math.max(3400, said.length * 70));
     };
     window.addEventListener(EVENT, show);
     return () => {
