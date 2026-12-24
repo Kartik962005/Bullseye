@@ -1,18 +1,11 @@
-'use client';
-
-import { BACKEND } from '@/lib/client-cache';
+import { BACKEND } from '@/lib/api';
 import { getSharedSupabaseClient } from '@/lib/supabase-browser';
-import { holidaysBetween, isTradingDay, nextTradingDay, sessionAfter } from '@/lib/market-calendar';
+import { isTradingDay, nextTradingDay } from '@/lib/market-calendar';
 
 /** How long a pick is held: entered at the next session, out by the close of session N. */
 export type Horizon = 1 | 3 | 5;
 export type RiskLevel = 'Conservative' | 'Balanced' | 'Aggressive';
 
-export const HORIZONS: Array<{ value: Horizon; label: string; detail: string }> = [
-  { value: 1, label: 'Intraday', detail: 'Buy or sell at the open, close out by the same day’s close' },
-  { value: 3, label: '3 days', detail: 'Buy at the open, hold to the close of the third trading session' },
-  { value: 5, label: '5 days', detail: 'Buy at the open, hold to the close of the fifth trading session' },
-];
 export const RISK_LEVELS: RiskLevel[] = ['Conservative', 'Balanced', 'Aggressive'];
 export const DEFAULT_HORIZON: Horizon = 1;
 export const CONSENT_VERSION = process.env.NEXT_PUBLIC_NOTIFICATION_CONSENT_VERSION || '2026-05-29';
@@ -126,12 +119,6 @@ export type PlanStats = {
   recent?: { sessions: number; first_day: string; last_day: string; calls: number; moved_rate: number; avg_after_cost: number };
 };
 
-/** The chance of the call itself, for v3 forecasts and older ones alike. */
-export function callChance(forecast: Forecast, direction: 'BUY' | 'SELL') {
-  if (typeof forecast.p_call === 'number') return forecast.p_call;
-  return direction === 'BUY' ? forecast.p_beat : 1 - forecast.p_beat;
-}
-
 type ListStats = { beat_rate?: number; lag_rate?: number; avg_excess?: number; avg_shortfall?: number; t_stat?: number; rose_rate?: number; fell_rate?: number };
 
 /** Results on the untouched half of the out-of-sample test. */
@@ -229,9 +216,6 @@ export type PublishSide = {
   plan?: PlanStats | null;
 };
 
-/** Held up on the untouched half of the test and still holds over its latest sessions. */
-export const isPublished = (rule?: PublishSide | null) => Boolean(rule?.confirmed && rule.cut !== null && rule.recent?.passes !== false);
-
 export type PublishRules = {
   max_per_day?: number;
   sector_cap?: number;
@@ -253,6 +237,7 @@ export type PickRun = {
   risk_level: RiskLevel;
   signal_type: string;
   status: string;
+  model_version?: string | null;
   generated_at: string;
   selected_count: number;
   summary?: {
@@ -311,12 +296,6 @@ function istParts(now: Date) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
 }
 
-const addDays = (iso: string, days: number) => {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-};
-
 export const prettyDate = (iso: string) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -347,18 +326,6 @@ export function sessionContext(now = new Date()) {
   return { today, phase, sessionDate, minutes };
 }
 
-/** The trading sessions a horizon covers, from its first session, skipping weekends and NSE holidays. */
-export function horizonWindow(firstSession: string, horizon: Horizon) {
-  const last = sessionAfter(firstSession, horizon);
-  return { first: firstSession, last, skipped: holidaysBetween(firstSession, last) };
-}
-
-/** "Mon 26 Oct" or "Mon 26 Oct → Wed 28 Oct", for headers. */
-export function windowLabel(firstSession: string, horizon: Horizon) {
-  const { first, last } = horizonWindow(firstSession, horizon);
-  return horizon === 1 ? prettyDate(first) : `${prettyDate(first)} → ${prettyDate(last)}`;
-}
-
 /** What to say when the session's picks are not in the database yet. */
 export function notReadyMessage(session: ReturnType<typeof sessionContext>) {
   const day = prettyDate(session.sessionDate);
@@ -371,19 +338,12 @@ export function notReadyMessage(session: ReturnType<typeof sessionContext>) {
   return `No calls were built for ${day}.`;
 }
 
-export function sessionTitle(targetDate: string, today: string) {
-  if (targetDate === today) return 'Today';
-  if (targetDate === addDays(today, 1)) return 'Tomorrow';
-  return prettyDate(targetDate);
-}
-
 // ── Data ────────────────────────────────────────────────────────────────────
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function supabase(): Promise<any | null> {
+async function supabase() {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   return getSharedSupabaseClient(SUPABASE_URL, SUPABASE_KEY);
 }
@@ -411,42 +371,6 @@ export async function fetchWithTimeout(url: string, init: RequestInit = {}, { ti
     window.clearTimeout(slow);
     window.clearTimeout(abort);
   }
-}
-
-/** The stored picks for the current session. Signed-in reads go straight to the database (instant, no server wake-up). */
-export async function loadPicks(
-  { horizon, risk, signedIn }: { horizon: Horizon; risk: RiskLevel; signedIn: boolean },
-  onSlow?: () => void,
-): Promise<{ run: PickRun | null; picks: Pick[] }> {
-  const { sessionDate } = sessionContext();
-  const sb = signedIn ? await supabase() : null;
-  if (sb) {
-    const { data: runs, error } = await sb
-      .from('model_runs')
-      .select('id,run_date,target_date,risk_level,signal_type,status,generated_at,selected_count,summary')
-      .eq('market', 'NSE')
-      .eq('risk_level', risk)
-      .eq('signal_type', signalTypeFor(horizon))
-      .gte('target_date', sessionDate)
-      .order('target_date', { ascending: true })
-      .order('generated_at', { ascending: false })
-      .limit(1);
-    if (error) throw new Error(error.message);
-    const run = (runs?.[0] as PickRun | undefined) ?? null;
-    if (!run) return { run: null, picks: [] };
-    const { data: picks, error: pickError } = await sb
-      .from('stock_signals')
-      .select('id,symbol,company_name,direction,entry_low,entry_high,target_price,stop_loss,confidence,risk_reward,expected_r,setup_type,signal_rank,explanation_json')
-      .eq('model_run_id', run.id)
-      .order('signal_rank', { ascending: true });
-    if (pickError) throw new Error(pickError.message);
-    return { run, picks: (picks as Pick[]) ?? [] };
-  }
-  const params = new URLSearchParams({ market: 'NSE', risk_level: risk, signal_type: signalTypeFor(horizon) });
-  const response = await fetchWithTimeout(`${BACKEND}/api/v1/signals/today?${params}`, {}, { onSlow });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data?.detail || 'Could not load picks.');
-  return { run: data.model_run ?? null, picks: Array.isArray(data.signals) ? data.signals : [] };
 }
 
 /** The signed-in user's saved alert settings, read straight from the database. */

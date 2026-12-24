@@ -2,9 +2,9 @@
 export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.bullseye.help').replace(/\/$/, '');
 export const SITE_NAME = 'Bullseye';
 export const SITE_DESCRIPTION =
-  'Screen NSE stocks in plain English, test trading rules on real price history and read a plain verdict on any stock. Research, not investment advice.';
+  'Every evening: which NSE shares may trail the market in the next session, with a price plan for each and a record of every call. Research, not investment advice.';
 /** Shown on the Privacy and Terms pages. Update when the policies change. */
-export const LEGAL_LAST_UPDATED = '12 October 2026';
+export const LEGAL_LAST_UPDATED = '24 December 2026';
 
 /**
  * Complete metadata for one page. A page that sets openGraph replaces the
@@ -12,8 +12,8 @@ export const LEGAL_LAST_UPDATED = '12 October 2026';
  * here or shared links would lose their picture.
  */
 export function pageMetadata({ title, description, path }: { title: string; description: string; path: string }) {
-  const full = `${title} · ${SITE_NAME}`;
-  const image = { url: '/opengraph-image', width: 1200, height: 630, alt: `${SITE_NAME} · Research for Indian stocks` };
+  const full = `${title} | ${SITE_NAME}`;
+  const image = { url: '/opengraph-image', width: 1200, height: 630, alt: `${SITE_NAME}, research for Indian stocks` };
   return {
     title,
     description,

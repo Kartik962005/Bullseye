@@ -1,0 +1,145 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import useSWR from 'swr';
+
+import { fetcher } from '@/lib/api';
+import { pct } from '@/lib/ui';
+
+type Table = { columns: string[]; rows: Array<{ label: string; values: Array<number | null> }> };
+type Fundamentals = { statements?: Record<string, Table | undefined>; company?: { description?: string | null } };
+
+const KINDS = [
+  { id: 'quarterly_results', name: 'By quarter', per: 'quarter' },
+  { id: 'profit_and_loss', name: 'By year', per: 'year' },
+  { id: 'balance_sheet', name: 'What it owns and owes', per: 'year' },
+  { id: 'cash_flow', name: 'Cash', per: 'year' },
+] as const;
+
+/** Accounting words from the data source, in plainer ones. */
+const WORDS: Record<string, string> = {
+  'Total Revenue': 'Revenue',
+  'Operating Revenue': 'Revenue',
+  'Cost Of Revenue': 'Cost of what it sold',
+  'Gross Profit': 'Gross profit',
+  'Net Interest Income': 'Net interest income',
+  'Interest Income': 'Interest income',
+  'Operating Expense': 'Running costs',
+  'Selling General And Administration': 'Selling and office costs',
+  'Operating Income': 'Operating profit',
+  EBITDA: 'EBITDA',
+  'Normalized EBITDA': 'EBITDA',
+  'Interest Expense': 'Interest paid',
+  'Pretax Income': 'Profit before tax',
+  'Tax Provision': 'Tax',
+  'Net Income': 'Net profit',
+  'Diluted EPS': 'Earnings per share',
+  'Total Assets': 'Everything it owns',
+  'Current Assets': 'Can be turned to cash in a year',
+  'Cash And Cash Equivalents': 'Cash in hand',
+  'Net PPE': 'Land, buildings and machines',
+  'Total Liabilities Net Minority Interest': 'Everything it owes',
+  'Current Liabilities': 'Must be paid within a year',
+  'Total Debt': 'Debt',
+  'Net Debt': 'Debt after cash',
+  'Stockholders Equity': 'What belongs to shareholders',
+  'Retained Earnings': 'Profits kept in the company',
+  'Working Capital': 'Working capital',
+  'Operating Cash Flow': 'Cash from its business',
+  'Investing Cash Flow': 'Cash into investments',
+  'Financing Cash Flow': 'Cash from lenders and owners',
+  'Capital Expenditure': 'Spent on plants and machines',
+  'Free Cash Flow': 'Free cash flow',
+  'Cash Dividends Paid': 'Dividends paid',
+  'Issuance Of Debt': 'New loans',
+  'Repayment Of Debt': 'Loans paid back',
+  'End Cash Position': 'Cash at the end',
+};
+/** Lines without a plainer name keep theirs, in sentence case. */
+const named = (label: string) => WORDS[label] ?? label.split(' ').map((word, i) => (i && !/^[A-Z&]{2,}$/.test(word) ? word.toLowerCase() : word)).join(' ');
+
+/** Whole amounts are in crore for Indian companies and in millions for US ones; per-share numbers stay as they are. */
+function cell(value: number | null, dollars: boolean) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+  const whole = Math.abs(value) >= 1e5;
+  const size = whole ? value / (dollars ? 1e6 : 1e7) : value;
+  const digits = !whole || Math.abs(size) < 100 ? 2 : 0;
+  return size.toLocaleString(dollars ? 'en-US' : 'en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }).replace('-', '−');
+}
+
+export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: boolean }) {
+  const { data } = useSWR<Fundamentals>(`/api/v1/fundamentals/${encodeURIComponent(ticker)}`, fetcher, { revalidateOnFocus: false, dedupingInterval: 60 * 60_000, errorRetryCount: 2 });
+  const kinds = KINDS.filter(kind => data?.statements?.[kind.id]?.rows?.length);
+  const [picked, setPicked] = useState<string | null>(null);
+  const kind = kinds.find(k => k.id === picked) ?? kinds[0];
+  const root = useRef<HTMLElement>(null);
+
+  // Old links to a share's Financials tab come straight here.
+  const shown = Boolean(kind);
+  useEffect(() => {
+    if (shown && new URLSearchParams(window.location.search).get('view') === 'details') root.current?.scrollIntoView({ block: 'start' });
+  }, [shown]);
+
+  if (!kind) return null;
+  const table = data!.statements![kind.id]!;
+  const columns = table.columns.slice(0, 5);
+  return (
+    <section className="wrap rat" ref={root} id="accounts">
+      <h2>The company’s accounts</h2>
+      <div className="who tabs2" role="radiogroup" aria-label="Statement">
+        {kinds.map((k, i) => (
+          <button
+            key={k.id}
+            type="button"
+            role="radio"
+            aria-checked={k === kind}
+            tabIndex={k === kind ? 0 : -1}
+            onClick={() => setPicked(k.id)}
+            onKeyDown={event => {
+              const next = kinds[i + ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key] ?? 0)];
+              if (!next || next === k) return;
+              event.preventDefault();
+              setPicked(next.id);
+              (event.currentTarget.parentElement!.children[kinds.indexOf(next)] as HTMLElement).focus();
+            }}
+          >
+            {k.name}
+            <i />
+          </button>
+        ))}
+      </div>
+      <div className="fin" tabIndex={0} role="region" aria-label={`${kind.name}, scrolls sideways`}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{dollars ? 'Million dollars' : '₹ crore'}</th>
+              {columns.map(column => (
+                <th scope="col" key={column}>
+                  {column}
+                </th>
+              ))}
+              <th scope="col">Against the {kind.per} before</th>
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map(row => {
+              const [now, before] = row.values;
+              // A change from a loss to a profit has no sensible percentage.
+              const change = typeof now === 'number' && typeof before === 'number' && before !== 0 && now * before > 0 ? (Math.abs(now) / Math.abs(before) - 1) * 100 : null;
+              return (
+                <tr key={row.label}>
+                  <th scope="row">{named(row.label)}</th>
+                  {columns.map((column, i) => (
+                    <td key={column}>{cell(row.values[i] ?? null, dollars)}</td>
+                  ))}
+                  <td>{change === null ? '' : pct(change, Math.abs(change) >= 100 ? 0 : 1)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="note">From Yahoo Finance. Earnings per share are in {dollars ? 'dollars' : 'rupees'}.</p>
+    </section>
+  );
+}

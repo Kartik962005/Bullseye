@@ -22,6 +22,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
   return [
     page('/', 1, 'daily'),
     page('/screens', 0.9, 'daily'),
+    page('/record', 0.8, 'daily'),
     page('/ask-ai', 0.8, 'weekly'),
     ...SCREENS.map(screen => page(`/screens/${screen.slug}`, 0.7, 'daily')),
     ...Object.keys(SECTOR_INFO).map(sector => page(`/screens/sector/${encodeURIComponent(sector)}`, 0.6, 'daily')),

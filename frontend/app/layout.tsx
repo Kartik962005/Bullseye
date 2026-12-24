@@ -1,56 +1,31 @@
-import type { Metadata, Viewport } from "next";
-import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
-import { Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
-import "./globals.css";
-import BackendWarmup from "@/components/BackendWarmup";
-import { StorageNotice } from "@/components/StorageNotice";
-import { ScrollAids } from "@/components/ScrollAids";
-import { Analytics } from "@vercel/analytics/next";
-import { DEFAULT_THEME, THEME_BAR_COLOR, THEME_BOOT_SCRIPT } from "@/lib/theme-boot";
+import type { Metadata, Viewport } from 'next';
+import { Red_Hat_Display, Red_Hat_Text } from 'next/font/google';
+import { Analytics } from '@vercel/analytics/next';
 
-// ── Type system ─────────────────────────────────────────────────────────────
-// Three families, site-wide: an editorial serif for headings, a clean sans for
-// all running text and UI, and a mono for prices and numbers. Self-hosted by
-// next/font, so there is no third-party font request at runtime.
-const displaySerif = Instrument_Serif({
-  variable: "--font-instrument",
-  weight: ["400"],
-  style: ["normal", "italic"],
-  subsets: ["latin"],
-  display: "swap",
-});
+import { AccountProvider } from '@/components/account/Account';
+import { Finder } from '@/components/site/Finder';
+import { Header } from '@/components/site/Header';
+import { Say } from '@/components/site/Say';
+import { Warmup } from '@/components/site/Warmup';
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from '@/lib/site';
+import { DEFAULT_THEME, THEME_BAR_COLOR, THEME_BOOT_SCRIPT } from '@/lib/theme-boot';
+import './globals.css';
 
-const bodySans = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  display: "swap",
-});
+// One family in two cuts: the wide one for headlines and prices, the plain one
+// for reading. next/font serves both from this site.
+const display = Red_Hat_Display({ variable: '--font-disp', subsets: ['latin'], display: 'swap' });
+const text = Red_Hat_Text({ variable: '--font-text', subsets: ['latin'], display: 'swap' });
 
-const numericMono = JetBrains_Mono({
-  variable: "--font-jbmono",
-  subsets: ["latin"],
-  display: "swap",
-});
+const TITLE = 'Bullseye: research for Indian stocks';
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: { default: "Bullseye · Research for Indian stocks", template: "%s · Bullseye" },
+  title: { default: TITLE, template: '%s | Bullseye' },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
-  alternates: { canonical: "/" },
-  openGraph: {
-    type: "website",
-    siteName: SITE_NAME,
-    locale: "en_IN",
-    url: "/",
-    title: "Bullseye · Research for Indian stocks",
-    description: SITE_DESCRIPTION,
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Bullseye · Research for Indian stocks",
-    description: SITE_DESCRIPTION,
-  },
+  alternates: { canonical: '/' },
+  openGraph: { type: 'website', siteName: SITE_NAME, locale: 'en_IN', url: '/', title: TITLE, description: SITE_DESCRIPTION },
+  twitter: { card: 'summary_large_image', title: TITLE, description: SITE_DESCRIPTION },
   robots: { index: true, follow: true },
 };
 
@@ -59,30 +34,24 @@ export const viewport: Viewport = {
   themeColor: THEME_BAR_COLOR.light,
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html
-      lang="en"
-      className={`${displaySerif.variable} ${bodySans.variable} ${numericMono.variable} h-full antialiased`}
-      data-theme={DEFAULT_THEME}
-      suppressHydrationWarning
-    >
+    <html lang="en" className={`${display.variable} ${text.variable}`} data-theme={DEFAULT_THEME} suppressHydrationWarning>
       <head>
-        {/* Sets the saved or OS theme before first paint, so it never flashes. */}
+        {/* Sets the saved or system theme before the first paint, so it never flashes. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
       </head>
-      <body className="min-h-full flex flex-col">
-        <a href="#main" className="skip-link">
-          Skip to content
+      <body>
+        <a href="#main" className="skip">
+          Skip to the page
         </a>
-        {children}
-        <ScrollAids />
-        <BackendWarmup />
-        <StorageNotice />
+        <AccountProvider>
+          <Header />
+          {children}
+          <Finder />
+        </AccountProvider>
+        <Say />
+        <Warmup />
         <Analytics />
       </body>
     </html>

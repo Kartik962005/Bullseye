@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { LegalPage, type LegalSection } from '@/components/legal/LegalPage';
+import { Legal, type LegalSection } from '@/components/site/Legal';
 import { pageMetadata } from '@/lib/site';
 
 export const metadata = pageMetadata({
@@ -15,7 +15,7 @@ const sections: LegalSection[] = [
     body: (
       <p>
         Bullseye is an independent project built and run by one person in India. It is not a registered company. In this
-        policy, &ldquo;we&rdquo; means the person who runs Bullseye, and &ldquo;you&rdquo; means anyone who uses the site.
+        policy, “we” means the person who runs Bullseye, and “you” means anyone who uses the site.
       </p>
     ),
   },
@@ -24,7 +24,7 @@ const sections: LegalSection[] = [
     title: 'What we collect',
     body: (
       <>
-        <p>You can use the screener, stock pages and Ask AI without an account. We only store what is listed here.</p>
+        <p>You can read the calls, look up shares and ask questions without an account. We only store what is listed here.</p>
         <ul>
           <li>
             <strong>Your account.</strong> If you sign up, your email address. If you use Google sign-in, also the name and
@@ -32,16 +32,16 @@ const sections: LegalSection[] = [
             to us.
           </li>
           <li>
-            <strong>What you save.</strong> Price alerts, saved strategies, your daily email settings, and a record of which
-            alert emails were sent to you.
+            <strong>What you save.</strong> Your evening-email settings, the rules you save, any price alerts, and a record of
+            which emails were sent to you.
           </li>
           <li>
-            <strong>Ask AI conversations.</strong> When you are signed in, your questions and the answers are saved so you
-            can reopen them. They are deleted automatically after 48 hours.
+            <strong>Your chats on the Ask page.</strong> When you are signed in, your questions and the answers are saved so
+            you can open them again. They are deleted by themselves after 48 hours.
           </li>
           <li>
             <strong>Questions you type.</strong> To write an answer, the text of your question and the market data it needs
-            are sent to an AI model provider (see section 5). Please do not type personal details into questions.
+            are sent to one of the AI providers listed below. Please do not type personal details into questions.
           </li>
           <li>
             <strong>Technical data.</strong> Your IP address is used briefly to limit how many requests one visitor can
@@ -66,15 +66,14 @@ const sections: LegalSection[] = [
     body: (
       <>
         <p>
-          Bullseye does not use advertising or cross-site tracking cookies. It keeps a few small items in your
-          browser&apos;s local storage so the site works:
+          Bullseye does not use advertising or tracking cookies. It keeps a few small things in your browser so the site
+          works:
         </p>
         <ul>
           <li>your sign-in session, if you are signed in</li>
           <li>your light or dark theme choice</li>
-          <li>recently loaded market data, so pages open faster</li>
-          <li>whether you have closed the storage notice or the sign-in prompt</li>
           <li>campaign tags from the link you arrived through, if any</li>
+          <li>what to open once you have signed in, until you close the tab</li>
         </ul>
         <p>You can clear these at any time from your browser settings. Clearing them signs you out.</p>
       </>
@@ -85,9 +84,9 @@ const sections: LegalSection[] = [
     title: 'How we use it',
     body: (
       <ul>
-        <li>to sign you in and keep your alerts, strategies and settings</li>
-        <li>to send the emails you turned on, such as alert emails and the daily short list</li>
-        <li>to answer your questions in Ask AI and the AI search bars</li>
+        <li>to sign you in and keep your settings and saved rules</li>
+        <li>to send the emails you turned on: the evening’s calls, and the days a saved rule fires</li>
+        <li>to answer your questions and read the sentences you search with</li>
         <li>to keep the service running, stop abuse and fix problems</li>
         <li>to understand which pages are used, in counts only</li>
       </ul>
@@ -116,7 +115,10 @@ const sections: LegalSection[] = [
             <strong>Resend</strong>: delivers the emails you turned on
           </li>
           <li>
-            <strong>Google</strong>: sign-in, only if you choose &ldquo;Continue with Google&rdquo;
+            <strong>Google</strong>: sign-in, only if you choose “Continue with Google”
+          </li>
+          <li>
+            <strong>Cloudflare</strong>: a check that a person, not a program, is signing up or in, where it is shown
           </li>
         </ul>
         <p>
@@ -131,8 +133,8 @@ const sections: LegalSection[] = [
     title: 'How long we keep it',
     body: (
       <ul>
-        <li>Ask AI conversations: 48 hours</li>
-        <li>Your account, alerts, strategies, email settings and email records: until you delete your account</li>
+        <li>Your chats: 48 hours</li>
+        <li>Your account, settings, saved rules, price alerts and email records: until you delete your account</li>
         <li>Server logs and rate-limit data: a short time, as set by our hosting providers</li>
       </ul>
     ),
@@ -143,18 +145,18 @@ const sections: LegalSection[] = [
     body: (
       <>
         <p>
-          Under India&apos;s Digital Personal Data Protection Act, 2023 you can ask to see, correct or erase your personal
+          Under India’s Digital Personal Data Protection Act, 2023 you can ask to see, correct or erase your personal
           data, and you can withdraw consent at any time. On Bullseye you can do this yourself:
         </p>
         <ul>
-          <li>see and change your alerts and email settings from your account menu</li>
-          <li>stop emails with the unsubscribe link in any email, or turn them off in Daily alerts</li>
+          <li>see and change your email settings under Account</li>
+          <li>stop the emails with the unsubscribe link in any of them, or under Account</li>
           <li>
-            delete your account from the account menu with <strong>Delete account and data</strong>. This removes your
-            account, alerts, strategies, Ask AI history, email settings and email records straight away.
+            delete your account under Account, with <strong>Delete account and data</strong>. This removes your account,
+            settings, saved rules, price alerts, chats and email records straight away.
           </li>
         </ul>
-        <p>Copies held in our providers&apos; backups are removed when those backups expire.</p>
+        <p>Copies held in our providers’ backups are removed when those backups expire.</p>
       </>
     ),
   },
@@ -186,21 +188,13 @@ const sections: LegalSection[] = [
   },
 ];
 
-export default function PrivacyPage() {
+export default function Page() {
   return (
-    <LegalPage
-      eyebrow="Legal"
-      title="Privacy policy"
-      sibling={{ href: '/terms', label: 'Read the terms of use' }}
+    <Legal
+      title="Privacy"
       sections={sections}
-      summary={
-        <p>
-          <span className="font-medium text-white">In short:</span> you can use Bullseye without an account. If you sign up
-          we store your email and the alerts and settings you save, and nothing is sold or used for ads. Questions you ask
-          are sent to an AI provider to write the answer. You can delete your account and everything saved with it from the
-          account menu at any time.
-        </p>
-      }
+      other={{ href: '/terms', label: 'Read the terms of use' }}
+      summary="You can use Bullseye without an account. If you make one, we store your email address and the settings and rules you save. Nothing is sold or used for ads. Questions you ask go to an AI provider, which writes the answer. You can delete your account and everything in it at any time."
     />
   );
 }

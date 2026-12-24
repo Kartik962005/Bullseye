@@ -1,40 +1,46 @@
 import type { Metadata } from 'next';
-import { Suspense } from 'react';
+import { notFound } from 'next/navigation';
+import { cache } from 'react';
 
-import { STOCKS } from '@/app/stocks';
-import { HomeContent } from '@/app/page';
+import { SharePage } from '@/components/share/SharePage';
+import { hueCss } from '@/lib/hues';
+import { getShare, getTonightForShare } from '@/lib/server/share';
 import { pageMetadata } from '@/lib/site';
 
-type StockRouteProps = {
-  params: Promise<{ ticker: string }>;
-};
+type Props = { params: Promise<{ ticker: string }> };
 
-/**
- * Per-stock page title, so a shared link and a browser tab both say which stock
- * they are. The old `/?ticker=X` form could not do this — every stock rendered
- * under the homepage's own title.
- */
-export async function generateMetadata({ params }: StockRouteProps): Promise<Metadata> {
-  const { ticker } = await params;
-  const decoded = decodeURIComponent(ticker);
-  const stock = STOCKS.find(item => item.ticker === decoded);
-  const label = !stock ? decoded : stock.name === stock.symbol ? stock.name : `${stock.name} (${stock.symbol})`;
-  const symbol = stock?.symbol ?? decoded.replace(/\.(NS|BO)$/, '');
+/** The market table changes once a night; prices on the page come from the browser. */
+export const revalidate = 3600;
+/** Built when first asked for, then kept. */
+export const generateStaticParams = () => [];
+
+const shareOf = cache(async (params: Props['params']) => getShare(decodeURIComponent((await params).ticker)));
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const share = await shareOf(params);
+  if (!share) return { title: 'No such share' };
+  const { name, symbol, ticker, exchange } = share;
+  const label = name === symbol ? name : `${name} (${symbol})`;
   return {
     ...pageMetadata({
       title: label,
-      description: `Price chart, verdict, entry, target, stop loss and financials for ${label} on NSE. Research, not investment advice.`,
-      path: `/stock/${encodeURIComponent(decoded)}`,
+      description: `Price chart, numbers against similar companies, indicators and accounts of ${label} on ${exchange}. Research, not investment advice.`,
+      path: `/stock/${encodeURIComponent(ticker)}`,
     }),
-    keywords: [symbol, stock?.name ?? symbol, `${symbol} share price`, `${symbol} analysis`],
+    keywords: [symbol, name, `${symbol} share price`, `${symbol} analysis`],
   };
 }
 
-export default async function StockPage({ params }: StockRouteProps) {
-  const { ticker } = await params;
+export default async function Page({ params }: Props) {
+  const share = await shareOf(params);
+  if (!share) notFound();
+  const tonight = await getTonightForShare();
+  const called = tonight?.calls.some(call => call.symbol === share.symbol) ? tonight : undefined;
   return (
-    <Suspense fallback={null}>
-      <HomeContent initialTicker={decodeURIComponent(ticker)} />
-    </Suspense>
+    <>
+      {/* The share's colour, there from the first paint. */}
+      <style>{`:root{${hueCss(share.hue)}}`}</style>
+      <SharePage share={share} first={called} />
+    </>
   );
 }

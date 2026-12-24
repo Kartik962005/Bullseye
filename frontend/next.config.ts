@@ -24,13 +24,9 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: 'lh3.googleusercontent.com',
-      },
-    ],
+  // Links from before a share had a page of its own.
+  async redirects() {
+    return [{ source: '/', has: [{ type: 'query', key: 'ticker', value: '(?<ticker>[A-Za-z0-9.&^=-]+)' }], destination: '/stock/:ticker', permanent: true }];
   },
 };
 

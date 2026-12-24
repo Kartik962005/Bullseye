@@ -357,8 +357,6 @@ export const LEGACY_SECTORS: Record<string, string> = {
   Beverages: 'Consumer Defensive',
 };
 
-export const sqlString = (value: string) => `'${value.replace(/'/g, "''")}'`;
-
 // ── API ────────────────────────────────────────────────────────────────────
 const BACKEND = '/api/backend';
 

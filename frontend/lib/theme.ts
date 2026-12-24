@@ -31,39 +31,3 @@ function subscribe(onChange: () => void) {
 export function useTheme(): Theme {
   return useSyncExternalStore(subscribe, currentTheme, () => DEFAULT_THEME);
 }
-
-/** A CSS custom property's current value, for canvas code (charts) that can't use var(). */
-export function cssVar(name: string): string {
-  if (typeof document === 'undefined') return '';
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-/** rgb(var(--x-rgb) / a) as a plain string for canvas code. */
-export function cssRgba(name: string, alpha: number): string {
-  const triplet = cssVar(name);
-  return triplet ? `rgb(${triplet} / ${alpha})` : `rgba(0,0,0,${alpha})`;
-}
-
-/**
- * Canvas libraries (lightweight-charts) can't read CSS variables. Walks an
- * options object and turns `var(--x)` and `rgb(var(--x-rgb)/a)` strings into
- * plain colours for the current theme.
- */
-export function canvasColors<T>(value: T): T {
-  if (typeof value === 'string') {
-    if (!value.includes('var(')) return value;
-    const rgbMatch = value.match(/^rgb\(var\((--[\w-]+)\)\s*\/\s*([\d.]+)\)$/);
-    if (rgbMatch) {
-      const [r, g, b] = cssVar(rgbMatch[1]).split(/\s+/);
-      return `rgba(${r},${g},${b},${rgbMatch[2]})` as T;
-    }
-    return value.replace(/var\((--[\w-]+)\)/g, (_, name: string) => cssVar(name)) as T;
-  }
-  if (Array.isArray(value)) return value.map(canvasColors) as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value)) out[key] = canvasColors(item);
-    return out as T;
-  }
-  return value;
-}

@@ -1,25 +1,24 @@
-import Link from 'next/link';
-import { StatusPage } from '@/components/StatusPage';
+import { Alone } from '@/components/site/Alone';
+import { Go } from '@/components/site/travel';
 
 export const metadata = { title: 'Page not found', robots: { index: false } };
 
 export default function NotFound() {
   return (
-    <StatusPage
-      code="404"
-      title="This page is"
-      accent="off the chart."
-      body="The link may be old, or the address has a typo. Everything Bullseye does is one tap away from here."
+    <Alone
+      title="There is no page here"
+      actions={
+        <>
+          <Go className="btn" href="/">
+            See tonight’s calls
+          </Go>
+          <Go className="lk" href="/screens">
+            Find a share
+          </Go>
+        </>
+      }
     >
-      <Link href="/" className="nova-btn nova-btn-primary !h-11 !text-[14px]">
-        Back to home
-      </Link>
-      <Link href="/screens" className="nova-btn nova-btn-ghost !h-11 !text-[14px]">
-        Open the screener
-      </Link>
-      <Link href="/ask-ai" className="nova-btn nova-btn-ghost !h-11 !text-[14px]">
-        Ask AI
-      </Link>
-    </StatusPage>
+      The link may be old, or the address has a typing mistake.
+    </Alone>
   );
 }

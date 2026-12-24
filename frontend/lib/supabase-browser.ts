@@ -1,20 +1,18 @@
-// Lazy, memoized browser Supabase client. Extracted verbatim from app/page.tsx
-// during the Phase A foundation refactor. Client-only (guards on window).
+import type { SupabaseClient } from '@supabase/supabase-js';
 
-let supabaseClientPromise: Promise<any> | null = null;
+type Shared = Window & { __bullseyeSupabaseClient?: SupabaseClient };
+let loading: Promise<SupabaseClient> | null = null;
 
-export async function getSharedSupabaseClient(supabaseUrl: string, supabaseKey: string) {
+/** The browser's one Supabase client. The library is loaded when somebody first needs it. */
+export async function getSharedSupabaseClient(url: string, key: string): Promise<SupabaseClient | null> {
   if (typeof window === 'undefined') return null;
-  const globalKey = '__bullseyeSupabaseClient';
-  const browserWindow = window as any;
-  if (browserWindow[globalKey]) return browserWindow[globalKey];
-  if (!supabaseClientPromise) {
-    supabaseClientPromise = import('@supabase/supabase-js').then(({ createClient }) => {
-      if (!browserWindow[globalKey]) {
-        browserWindow[globalKey] = createClient(supabaseUrl, supabaseKey);
-      }
-      return browserWindow[globalKey];
+  const shared = window as Shared;
+  if (shared.__bullseyeSupabaseClient) return shared.__bullseyeSupabaseClient;
+  loading ??= import('@supabase/supabase-js')
+    .then(({ createClient }) => (shared.__bullseyeSupabaseClient ??= createClient(url, key)))
+    .catch(error => {
+      loading = null; // the next try loads it again
+      throw error;
     });
-  }
-  return supabaseClientPromise;
+  return loading;
 }

@@ -1,36 +1,39 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Bullseye website
 
-## Getting Started
+The website of [bullseye.help](https://www.bullseye.help): Next.js 16 (App Router), React 19 and TypeScript, with plain CSS.
 
-First, run the development server:
+## Run it
+
+Node 20.9 or newer. Copy the `NEXT_PUBLIC_` lines of `../.env.example` into `.env.local`, then:
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+It opens on http://localhost:3000 and reads the backend at `BACKEND_URL` (or `NEXT_PUBLIC_BACKEND_URL`), which is `http://127.0.0.1:8000` when neither is set.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Before a push:
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npx tsc --noEmit
+npm run lint
+npm run build
+```
 
-## Learn More
+## Where things are
 
-To learn more about Next.js, take a look at the following resources:
+| Folder | What it holds |
+| --- | --- |
+| `app/` | The pages: tonight's calls (`/`), one share (`/stock/[ticker]`), the screener and its lists (`/screens`), the record (`/record`), questions (`/ask-ai`) |
+| `app/api/` | `backend/` passes calls on to the API, `tonight/` and `market/` serve what the pages refresh themselves with |
+| `components/site/` | What every page shares: header, search, windows, rolling numbers, the closing block |
+| `components/<page>/` | The parts of one page |
+| `lib/` | Wording, dates, prices, indicators, the market calendar; no React except the `use…` hooks |
+| `lib/server/` | Reads the backend and the nightly market table; never sent to the browser |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## How the data reaches a page
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+The server writes the real calls, prices and names into the page, so it reads well before any script has run. The browser then asks once for something newer. If the backend is asleep or fails, the last good page stays up. During `next build` the pages are allowed to be empty, and they fill in on the first visit.
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The look is described in [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).

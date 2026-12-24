@@ -3,9 +3,9 @@ import type { ReactNode } from 'react';
 import { pageMetadata } from '@/lib/site';
 
 export const metadata: Metadata = pageMetadata({
-  title: 'Ask AI',
+  title: 'Ask about any share',
   description:
-    'Ask about any NSE stock, backtest a trading rule on years of real prices, scan the market for a strategy, or get a market concept explained in plain English.',
+    'Ask about any NSE share, test a trading rule on years of real prices, scan the market, or have an idea explained in plain words.',
   path: '/ask-ai',
 });
 

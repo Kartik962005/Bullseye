@@ -1,27 +1,31 @@
 'use client';
 
-import Link from 'next/link';
 import { useEffect } from 'react';
-import { StatusPage } from '@/components/StatusPage';
+
+import { Alone } from '@/components/site/Alone';
 
 export default function ErrorPage({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
     console.error(error);
   }, [error]);
-
   return (
-    <StatusPage
-      code={error.digest ? `ERROR · ${error.digest}` : 'ERROR'}
-      title="Something"
-      accent="slipped."
-      body="This page hit an unexpected problem. Trying again usually fixes it; if the server was asleep it may need a few seconds to wake up."
+    <Alone
+      title="This page did not load"
+      actions={
+        <>
+          <button type="button" className="btn" onClick={reset}>
+            Try again
+          </button>
+          {/* A full load, in case the part that broke is shared. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a className="lk" href="/">
+            Go to tonight’s calls
+          </a>
+        </>
+      }
     >
-      <button type="button" onClick={reset} className="nova-btn nova-btn-primary !h-11 !text-[14px]">
-        Try again
-      </button>
-      <Link href="/" className="nova-btn nova-btn-ghost !h-11 !text-[14px]">
-        Back to home
-      </Link>
-    </StatusPage>
+      If the server was asleep, it needs a few seconds to wake up. Trying again usually works.
+      {error.digest ? ` If it keeps happening, the error number is ${error.digest}.` : ''}
+    </Alone>
   );
 }

@@ -1,146 +1,82 @@
-'use client';
+import { notFound } from 'next/navigation';
 
-import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
-import { RETIRED_SCREENS, SCREENS, getScreenBySlug, median, runScreenSql, type RunResult } from '../screen-data';
-import ResultsTable from '../ResultsTable';
-import ScreensShell, { Eyebrow } from '../ScreensShell';
+import { Closing } from '@/components/site/Closing';
+import { Go } from '@/components/site/travel';
+import { ScreenTable } from '@/components/stocks/ScreenTable';
+import { getScreenRows } from '@/lib/server/screens';
+import { getScreenBySlug, RETIRED_SCREENS, SCREENS } from '../screen-data';
 
-function stat(value: number | null, suffix = '') {
-  return value === null ? '–' : `${value.toFixed(1)}${suffix}`;
+export const revalidate = 3600;
+export const generateStaticParams = () => [];
+
+export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const screen = getScreenBySlug(slug);
+  if (!screen) return <Retired slug={slug} />;
+  const made = await getScreenRows(slug).catch(() => null);
+  const near = SCREENS.filter(s => s.category === screen.category && s.slug !== slug)
+    .concat(SCREENS.filter(s => s.category !== screen.category))
+    .slice(0, 6);
+  return (
+    <main id="main" tabIndex={-1}>
+      <section className="wrap fd">
+        <h1>{screen.title}</h1>
+        <p className="lead">{screen.description}</p>
+        <ul className="ruls">
+          {screen.rules.map(rule => (
+            <li key={rule}>{rule}</li>
+          ))}
+        </ul>
+        {screen.note && <p className="note">{screen.note}</p>}
+        <Go className="lk" href={`/screens?sql=${encodeURIComponent(screen.sql)}`}>
+          Change the rules in SQL
+        </Go>
+      </section>
+      <ScreenTable slug={slug} sql={screen.sql} columns={screen.columns} rows={made?.rows ?? null} asOf={made?.asOf ?? null} />
+      <section className="wrap lists">
+        <h2>More lists</h2>
+        <ul className="lk6">
+          {near.map(item => (
+            <li key={item.slug}>
+              <Go className="lk" href={`/screens/${item.slug}`}>
+                {item.title}
+              </Go>
+              <p>{item.description}</p>
+            </li>
+          ))}
+        </ul>
+        <Go className="lk" href="/screens">
+          All shares and lists
+        </Go>
+      </section>
+      <Closing />
+    </main>
+  );
 }
 
-export default function ScreenDetailPage() {
-  const { slug } = useParams<{ slug: string }>();
-  const screen = getScreenBySlug(slug);
-  const [data, setData] = useState<{ slug: string; result: RunResult | null; error?: string } | null>(null);
-
-  useEffect(() => {
-    if (!screen) return;
-    const controller = new AbortController();
-    runScreenSql(screen.sql, controller.signal)
-      .then(result => setData({ slug: screen.slug, result }))
-      .catch(error => {
-        if ((error as Error).name !== 'AbortError') {
-          setData({ slug: screen.slug, result: null, error: 'The screener is not responding. It may be waking up; refresh in a few seconds.' });
-        }
-      });
-    return () => controller.abort();
-  }, [screen]);
-
-  if (!screen) {
-    const retired = RETIRED_SCREENS[slug];
-    const instead = retired ? getScreenBySlug(retired.instead) : undefined;
-    return (
-      <ScreensShell>
-        <div className="mx-auto max-w-[640px] py-16 text-center">
-          <Eyebrow>{retired ? 'Screen retired' : 'Not found'}</Eyebrow>
-          <h1 className="mt-4 text-[clamp(1.8rem,4vw,2.6rem)] font-semibold tracking-[-0.02em] text-white">
-            {retired ? retired.title : 'There is no screen here'}
-          </h1>
-          <p className="mt-4 text-[15px] leading-7 text-[color:var(--ink-2)]">
-            {retired && retired.needs
-              ? `This screen needs ${retired.needs}, which Bullseye's data doesn't include yet. Rather than show a made-up list, it has been removed.`
-              : retired
-                ? 'This screen was replaced by a version that runs on real data.'
-                : "That link doesn't match any screen in the library."}
-          </p>
-          <div className="mt-8 flex flex-wrap justify-center gap-3">
-            {instead && (
-              <Link href={`/screens/${instead.slug}`} className="nova-btn nova-btn-primary !h-11 !text-[14px]">
-                Try {instead.title}
-              </Link>
-            )}
-            <Link href="/screens" className="nova-btn nova-btn-ghost !h-11 !text-[14px]">
-              All screens
-            </Link>
-          </div>
-        </div>
-      </ScreensShell>
-    );
-  }
-
-  const current = data?.slug === screen.slug ? data : null;
-  const rows = current?.result?.rows ?? [];
-  const loading = !current;
-  const related = SCREENS.filter(s => s.category === screen.category && s.slug !== screen.slug)
-    .concat(SCREENS.filter(s => s.category !== screen.category))
-    .slice(0, 3);
-
+function Retired({ slug }: { slug: string }) {
+  const retired = RETIRED_SCREENS[slug];
+  if (!retired) notFound();
+  const instead = getScreenBySlug(retired.instead)!;
   return (
-    <ScreensShell>
-      <Link href="/screens" className="sx-back">
-        <span aria-hidden>←</span> Screener
-      </Link>
-
-      <header className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
-        <div>
-          <Eyebrow>{screen.category} screen</Eyebrow>
-          <h1 className="mt-3 text-[clamp(2rem,5vw,3.2rem)] font-semibold leading-[1.05] tracking-[-0.03em] text-white">
-            {screen.title}
-          </h1>
-          <p className="mt-3 max-w-[58ch] text-[16px] leading-7 text-[color:var(--ink-2)]">{screen.description}</p>
-        </div>
-        <dl className="grid grid-cols-3 gap-6 sm:gap-8">
-          {[
-            ['Matches', loading ? '…' : String(rows.length)],
-            ['Median P/E', loading ? '…' : stat(median(rows.map(r => (r.pe && r.pe > 0 ? r.pe : null))))],
-            ['Median ROE', loading ? '…' : stat(median(rows.map(r => r.roe)), '%')],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-[12px] text-[color:var(--ink-3)]">{label}</dt>
-              <dd className="mt-1 font-numeric text-[22px] text-white">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      </header>
-
-      <section className="mt-8 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-[13px] text-[color:var(--ink-3)]">Rules</span>
-          {screen.rules.map(rule => (
-            <span key={rule} className="scr-rule">
-              {rule}
-            </span>
-          ))}
-          <Link href={`/screens?sql=${encodeURIComponent(screen.sql)}`} className="sx-btn-ghost ml-auto !h-9">
-            Tweak in SQL
-          </Link>
-        </div>
-        {screen.note && (
-          <p className="scr-note">
-            <svg viewBox="0 0 20 20" className="mt-[3px] h-[14px] w-[14px] shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden><circle cx="10" cy="10" r="7.5" /><path d="M10 9v4.5M10 6.2v.1" /></svg>
-            {screen.note}
-          </p>
-        )}
-      </section>
-
-      <section className="mt-6">
-        {current?.error ? (
-          <div className="sx-card p-8 text-center text-[15px] text-white">{current.error}</div>
-        ) : (
-          <ResultsTable rows={rows} columns={screen.columns} title={screen.title} loading={loading} asOf={current?.result?.as_of} />
-        )}
-      </section>
-
-      <section className="mt-16">
-        <Eyebrow>Try another angle</Eyebrow>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          {related.map(item => (
-            <Link key={item.slug} href={`/screens/${item.slug}`} className="scr-tile">
-              <div className="flex items-start justify-between gap-3">
-                <span className="sx-label !text-[10px]">{item.category}</span>
-                <span className="scr-tile-arrow" aria-hidden>
-                  →
-                </span>
-              </div>
-              <h3 className="mt-3 text-[16px] font-semibold text-white">{item.title}</h3>
-              <p className="mt-1 text-[13px] leading-6 text-[color:var(--ink-2)]">{item.description}</p>
-            </Link>
-          ))}
+    <main id="main" tabIndex={-1}>
+      <section className="wrap fd alone">
+        <h1>{retired.title} is gone</h1>
+        <p className="lead">
+          {retired.needs
+            ? `This list needs ${retired.needs}, and our data does not have that. We would rather remove a list than make one up.`
+            : 'A better list has taken its place.'}
+        </p>
+        <div className="acts">
+          <Go className="btn" href={`/screens/${instead.slug}`}>
+            Open {instead.title}
+          </Go>
+          <Go className="lk" href="/screens">
+            See all lists
+          </Go>
         </div>
       </section>
-    </ScreensShell>
+      <Closing />
+    </main>
   );
 }

@@ -9,7 +9,7 @@ Three things it does:
 
 | Feature | What it is |
 | --- | --- |
-| **Daily signals** | An after-close pipeline scores the universe and publishes a ranked short list — entry band, target, stop, confidence, and an honest day-level conviction label. Emailed to subscribers at a time they choose. |
+| **Daily signals** | After the close, a model ranks 200 large shares and publishes up to three that are likely to trail the market in the next session, each with a price to sell at, a stop and a target. Every call is graded after costs and shown on the record page. Emailed to subscribers at a time they choose. |
 | **Screener** | Plain English ("cheap profitable smallcaps with low debt") is translated to SQL by an LLM, validated, and executed against a precomputed snapshot of ~2,000 stocks. Raw SQL is also accepted. |
 | **Ask AI** | A research chat that routes each question to a real handler — backtest, cross-market scan, movers, screen, single-stock read — and falls back to conversation when none apply. |
 
@@ -68,9 +68,9 @@ backend/
   tests/                     unit tests (python -m unittest discover -s tests)
 
 frontend/
-  app/                       Next.js routes (/, /screens, /ask-ai, /alerts)
-  components/                UI, 3D scene (react-three-fiber), shared pieces
-  lib/                       pure helpers — indicators, formatting, chart math
+  app/                       Next.js routes (/, /stock, /screens, /record, /ask-ai)
+  components/                the parts of each page, and what they share
+  lib/                       pure helpers — wording, prices, indicators, line drawing
 
 database/                    Supabase schema; run these in the SQL editor
 docs/                        design notes, deploy checklists, change history

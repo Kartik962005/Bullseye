@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { LegalPage, type LegalSection } from '@/components/legal/LegalPage';
+import { Legal, type LegalSection } from '@/components/site/Legal';
 import { pageMetadata } from '@/lib/site';
 
 export const metadata = pageMetadata({
@@ -29,9 +29,9 @@ const sections: LegalSection[] = [
           research analyst. Nothing on the site is a recommendation to buy, sell or hold any security.
         </p>
         <p>
-          Screens, verdicts, scores, the daily short list, backtests and AI answers are tools to help you do your own
-          research. Before you invest, consider your own situation, and talk to a SEBI-registered adviser if you need
-          advice.
+          The evening’s calls and their price plans, the lists, the scores, the tests on past prices and the AI answers are
+          tools for your own research. Before you invest, consider your own situation, and talk to a SEBI-registered
+          adviser if you need advice.
         </p>
       </>
     ),
@@ -57,7 +57,7 @@ const sections: LegalSection[] = [
     body: (
       <p>
         You are responsible for every investment or trading decision you make, including any decision influenced by
-        something you read on Bullseye. Trading can lose money, including more than you expect.
+        something you read on Bullseye. Trading can lose money. Selling shares you do not own can lose more than you put in.
       </p>
     ),
   },
@@ -69,7 +69,7 @@ const sections: LegalSection[] = [
         <li>You must be 18 or over to create an account.</li>
         <li>Keep your sign-in details private. You are responsible for what happens under your account.</li>
         <li>
-          You can delete your account at any time from the account menu. See the <Link href="/privacy">privacy policy</Link>{' '}
+          You can delete your account at any time under Account. See the <Link href="/privacy">privacy policy</Link>{' '}
           for what that removes.
         </li>
       </ul>
@@ -139,20 +139,13 @@ const sections: LegalSection[] = [
   },
 ];
 
-export default function TermsPage() {
+export default function Page() {
   return (
-    <LegalPage
-      eyebrow="Legal"
+    <Legal
       title="Terms of use"
-      sibling={{ href: '/privacy', label: 'Read the privacy policy' }}
       sections={sections}
-      summary={
-        <p>
-          <span className="font-medium text-white">In short:</span> Bullseye is a free research tool, not investment advice,
-          and it is not SEBI-registered. Data and AI answers can be wrong, and past results do not predict future returns.
-          Your trading decisions are your own. Please use the site fairly.
-        </p>
-      }
+      other={{ href: '/privacy', label: 'Read the privacy policy' }}
+      summary="Bullseye is a free research tool. It is not investment advice, and it is not SEBI-registered. Prices and AI answers can be wrong, and past results do not tell you what happens next. Your trades are your own decision. Please use the site fairly."
     />
   );
 }
