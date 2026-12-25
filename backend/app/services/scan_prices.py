@@ -5,7 +5,8 @@ in one case and five years in the next, whatever was last asked for, and opening
 them takes the small web server half a minute. So the nightly run on GitHub
 (scripts/build_snapshot.py) packs the 900 largest companies into six files of 150, by
 size. A scan of the largest companies then opens a single file, and every share in it
-covers the same five years, or all of its life on the exchange.
+covers the same five years, or all of its life on the exchange. The files begin 300 days
+earlier still, so that a 200-day average is known on the first day of a test.
 """
 
 from __future__ import annotations
@@ -25,10 +26,10 @@ from app.core.supabase_client import supabase
 from app.services import price_store
 from app.services.price_rescaling import one_bar_a_day, rescale_history
 
-SHARES, PER_FILE, YEARS = 900, 150, 5
+SHARES, PER_FILE, YEARS, DAYS_BEFORE = 900, 150, 5, 300
 PREFIX = "scan"
 _PRICES = ["open", "high", "low", "close", "volume"]
-_KEPT_SEC, _KEPT_FILES = 1800, 3  # A file takes about 5 MB of memory.
+_KEPT_SEC, _KEPT_FILES = 1800, 3  # A file takes about 6 MB of memory.
 
 _lock = threading.Lock()
 _index: tuple[float, dict[str, Any]] | None = None
@@ -86,7 +87,8 @@ def packed_to() -> date | None:
 
 def _five_years(tickers: list[str]) -> pd.DataFrame:
     """Daily prices of these shares as the app keeps them: adjusted for splits, not for dividends."""
-    download = yf.download(tickers, period=f"{YEARS}y", interval="1d", group_by="ticker", threads=True, progress=False, auto_adjust=False)
+    start = pd.Timestamp.now() - pd.DateOffset(years=YEARS, days=DAYS_BEFORE)
+    download = yf.download(tickers, start=f"{start:%Y-%m-%d}", interval="1d", group_by="ticker", threads=True, progress=False, auto_adjust=False)
     frames = []
     for ticker in tickers:
         if ticker not in download.columns.get_level_values(0):
