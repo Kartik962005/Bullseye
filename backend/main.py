@@ -57,7 +57,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from app.services.data_service import get_latest_quote, get_latest_quotes_batch, get_historical_data, get_fundamentals_data, get_chart_data
+from app.services.data_service import get_latest_quote, get_latest_quotes_batch, get_rescaled_history, get_fundamentals_data, get_chart_data
 from app.services.screener_service import screen_stocks
 from app.services.smart_search_service import smart_search
 from app.services.email_theme import status_page_html
@@ -242,7 +242,7 @@ async def start_daily_snapshot_refresh():
 
 
 def analyze_ticker_sync(ticker: str):
-    df = get_historical_data(ticker, days=500)
+    df = get_rescaled_history(ticker, days=500)
     result = run_analysis(df, ticker)
 
     # `run_analysis` derives everything from the last DAILY bar, so its

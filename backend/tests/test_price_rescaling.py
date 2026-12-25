@@ -8,7 +8,7 @@ import pandas as pd
 from app.services import data_service as ds
 from app.services import screener_service as ss
 from app.services import stock_ai_service as sai
-from app.services.price_rescaling import rescale_history
+from app.services.price_rescaling import one_bar_a_day, rescale_history
 from scripts import build_snapshot
 
 PRICES = ["open", "high", "low", "close"]
@@ -147,12 +147,117 @@ class StockPageTests(unittest.TestCase):
             self.assertEqual((got["high_52_week"], got["low_52_week"]), (321.0, 123.0))
 
     def test_the_question_box_answers_from_the_same_history(self):
-        true, seen = (sai._prepare_df(frame) for frame in demerged({160: 0.3742}, sessions=760))
+        true, seen = demerged({160: 0.3742}, sessions=760)
+        with unittest.mock.patch.object(ds, "get_historical_data", return_value=seen):
+            seen = ds.get_rescaled_history("S1.NS", days=1095)
+        true, seen = sai._prepare_df(true), sai._prepare_df(seen)
         instruction = {"target_stock": "S1.NS", "ai_context_summary": ""}
         want, got = dict(sai._market_context(true)), dict(sai._market_context(seen))
         self.assertEqual(got, want)
         self.assertTrue({"52-week high", "1 year %", "vs SMA 200", "Biggest one-day fall (1y)"} <= set(got))
         self.assertEqual(sai._handle_technical_analysis(instruction, seen), sai._handle_technical_analysis(instruction, true))
+
+
+def yahoo_answer(bars, *, price=None, traded=None, opens_at="03:45"):
+    """Yahoo's chart answer for these bars, stamped at the opening bell as it does."""
+    stamps = [int(pd.Timestamp(f"{day.date()} {opens_at}", tz="UTC").timestamp()) for day in bars["date"]]
+    last = stamps[-1] if traded is None else int(pd.Timestamp(traded, tz="UTC").timestamp())
+    quote = {name: [None if pd.isna(value) else float(value) for value in bars[name]] for name in (*PRICES, "volume")}
+    result = {"meta": {"gmtoffset": 19800, "regularMarketPrice": price, "regularMarketTime": last}, "timestamp": stamps, "indicators": {"quote": [quote]}}
+    return unittest.mock.Mock(json=lambda: {"chart": {"result": [result], "error": None}}, raise_for_status=lambda: None)
+
+
+class PriceHistoryTests(unittest.TestCase):
+    def fetch(self, bars, range_key="1y", interval="1d", **meta):
+        with unittest.mock.patch.object(ds.requests, "get", return_value=yahoo_answer(bars, **meta)) as get:
+            frame = ds._fetch_yahoo_chart_data("S1.NS", range_key, interval)
+        self.asked = get.call_args.kwargs["params"]
+        return frame
+
+    def test_the_close_yahoo_leaves_out_at_night_is_filled_in(self):
+        # From midnight to about 07:30 IST the newest bar has no close; the header has the last price.
+        bars = prices(sessions=60)
+        bars.loc[bars.index[-1], "close"] = np.nan
+        self.assertEqual(self.fetch(bars, price=123.45, traded="2026-12-22 10:00")["close"].iloc[-1], 123.45)
+        # The price of another day is not that day's close.
+        frame = self.fetch(bars, price=123.45, traded="2026-12-21 10:00")
+        self.assertEqual(frame["date"].iloc[-1].date().isoformat(), "2026-12-21")
+
+    def test_a_day_that_is_stored_twice_counts_once(self):
+        bars = prices(sessions=6)
+        again = bars.iloc[1:4].assign(date=lambda frame: frame["date"] + pd.Timedelta("3h45min"), close=1.0)
+        both = pd.concat([bars, again]).sort_values("date").reset_index(drop=True)
+        single = one_bar_a_day(both)
+        self.assertEqual(len(single), 6)
+        self.assertEqual(list(single["close"].iloc[1:4]), [1.0] * 3)  # the later stamp: the day's final bar
+        self.assertIs(one_bar_a_day(bars), bars)
+
+    def test_the_longest_range_is_asked_for_by_date(self):
+        # Asked for "max" Yahoo sends a bar a month; from the first day on, a bar a day.
+        self.fetch(prices(sessions=60), range_key="max", price=1.0)
+        self.assertEqual((self.asked["period1"], "range" in self.asked), (0, False))
+        self.fetch(prices(sessions=60), price=1.0)
+        self.assertEqual((self.asked["range"], "period1" in self.asked), ("1y", False))
+
+
+class QuoteTests(unittest.TestCase):
+    def quote(self, closes, *, price, traded):
+        """The price shown for five sessions to Thursday 24 Dec 2026 and this header."""
+        bars = pd.DataFrame({"date": pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]), "close": closes, "volume": 1.0})
+        bars = bars.assign(open=bars["close"], high=bars["close"], low=bars["close"])
+        with unittest.mock.patch.object(ds.requests, "get", return_value=yahoo_answer(bars, price=price, traded=traded)), \
+             unittest.mock.patch.object(ds, "_quote_cache", {}):
+            return ds._fetch_quote_from_chart_api("S1.NS")
+
+    def test_the_price_its_day_and_its_move(self):
+        got = self.quote([90, 95, 98, 100, 110], price=110.0, traded="2026-12-24 10:00")
+        self.assertEqual(got, {"price": 110.0, "change_percent": 10.0, "day": "2026-12-24"})
+
+    def test_at_night_the_last_bar_has_no_close_yet(self):
+        got = self.quote([90, 95, 98, 100, None], price=110.0, traded="2026-12-24 10:00")
+        self.assertEqual(got, {"price": 110.0, "change_percent": 10.0, "day": "2026-12-24"})
+
+    def test_a_header_stuck_on_an_old_trade_is_not_believed(self):
+        # HEG was shown at 248.50, its price of 21 September, when it had closed at 323.25.
+        got = self.quote([362.1, 340, 335.2, 330.1, 323.25], price=248.5, traded="2026-09-21 09:59")
+        self.assertEqual(got, {"price": 323.25, "change_percent": -2.08, "day": "2026-12-24"})
+
+
+class ChartTests(unittest.TestCase):
+    def chart(self, bars, range_key):
+        with unittest.mock.patch.object(ds, "_chart_cache", {}), unittest.mock.patch.object(ds, "_fetch_yahoo_chart_data", return_value=bars), \
+             unittest.mock.patch.object(ds, "get_historical_data", return_value=bars):
+            return ds.get_chart_data("S1.NS", range_key)
+
+    def test_a_demerger_is_no_crash(self):
+        # On 30 Apr 2026 Vedanta's line fell from 774 to 290; nobody lost that money.
+        true, seen = demerged({160: 0.3742})
+        for range_key in ("1y", "max"):
+            with self.subTest(range_key=range_key):
+                line = self.chart(seen, range_key)
+                np.testing.assert_allclose(line["close"], true["close"], atol=1e-3)
+                self.assertEqual(line["close"].iloc[-1], round(seen["close"].iloc[-1], 4))
+
+    def test_many_years_come_as_a_bar_a_week(self):
+        bars = prices(sessions=2000)
+        line = self.chart(bars, "max")
+        self.assertLess(len(line), 420)
+        self.assertEqual(line["date"].iloc[-1], bars["date"].iloc[-1])
+        self.assertEqual(line["high"].max(), round(bars["high"].max(), 4))
+        self.assertAlmostEqual(line["volume"].sum(), bars["volume"].sum())
+        week = bars[bars["date"].dt.to_period("W") == line["date"].iloc[5].to_period("W")]
+        self.assertEqual(
+            (line["open"].iloc[5], line["close"].iloc[5], line["low"].iloc[5]),
+            (round(week["open"].iloc[0], 4), round(week["close"].iloc[-1], 4), round(week["low"].min(), 4)),
+        )
+
+    def test_a_holiday_yahoo_fills_with_an_old_price_is_left_out(self):
+        # 28 July 2005, a holiday, has Reliance at 218 between two days at 50, with no volume.
+        bars = prices(sessions=400)
+        bars.loc[200, PRICES], bars.loc[200, "volume"] = 999.0, 0
+        bars.loc[300, "volume"] = 0  # an ordinary day without a trade stays
+        line = self.chart(bars, "max")
+        self.assertEqual((len(line), line["high"].max() < 999), (399, True))
 
 
 if __name__ == "__main__":

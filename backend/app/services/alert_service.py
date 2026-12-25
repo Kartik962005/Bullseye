@@ -14,7 +14,7 @@ import requests
 import ta
 
 from app.core.supabase_client import supabase
-from app.services.data_service import get_historical_data
+from app.services.data_service import get_rescaled_history
 
 
 ALERT_TABLE = "user_alerts"
@@ -258,7 +258,7 @@ def _compare(left: float, operator: str, right: float) -> bool:
 
 def evaluate_alert(alert: dict[str, Any]) -> dict[str, Any]:
     rule = alert.get("rule") or {}
-    df = _with_indicators(get_historical_data(alert["ticker"]), rule)
+    df = _with_indicators(get_rescaled_history(alert["ticker"]), rule)
     if len(df) < 2:
         return {"triggered": False, "reason": "Not enough market data yet."}
 
@@ -322,7 +322,16 @@ def evaluate_alert(alert: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _send_email(to_email: str, subject: str, text: str, html: str | None = None) -> dict[str, Any]:
+def _send_email(
+    to_email: str,
+    subject: str,
+    text: str,
+    html: str | None = None,
+    *,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Send one email. Resend delivers one ``idempotency_key`` only once in 24
+    hours, so asking again after a lost answer never sends a second copy."""
     resend_key = os.getenv("RESEND_API_KEY")
     from_email = os.getenv("ALERT_FROM_EMAIL") or os.getenv("RESEND_FROM_EMAIL")
     if resend_key and from_email:
@@ -333,12 +342,15 @@ def _send_email(to_email: str, subject: str, text: str, html: str | None = None)
             "text": text,
             **({"html": html} if html else {}),
         }
+        headers = {"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         last_error: str | None = None
         for attempt in range(1, 4):
             try:
                 response = requests.post(
                     "https://api.resend.com/emails",
-                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                    headers=headers,
                     json=payload,
                     timeout=12,
                 )

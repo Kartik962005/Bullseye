@@ -28,7 +28,7 @@ import pandas as pd
 
 from app.services import llm_client
 from app.services.relevance_guard import LLM_RULE, OFF_TOPIC_REPLY, is_off_topic_marker, small_talk_reply
-from app.services.data_service import get_historical_data
+from app.services.data_service import get_rescaled_history
 from app.services.screener_service import screen_stocks
 from app.services.stock_ai_service import run_stock_ai_search
 
@@ -582,7 +582,7 @@ def _single_backtest(
     history: list[dict[str, Any]] | None = None,
     known_stocks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    df = get_historical_data(ticker, days=1825)
+    df = get_rescaled_history(ticker, days=1825)
     if df is None or len(df) < 30:
         raise ValueError(f"Not enough price history for {ticker}.")
     result = run_custom_backtest(df.copy(), prompt)
@@ -694,7 +694,7 @@ def _scan_one(stock: dict[str, Any], strategy: dict[str, Any]) -> dict[str, Any]
     if not ticker:
         return None
     try:
-        df = get_historical_data(ticker, days=1825, allow_stale=True)
+        df = get_rescaled_history(ticker, days=1825, allow_stale=True)
         if df is None or len(df) < 60:
             return None
         summary, trades, _ = _simulate(df, strategy)
@@ -1065,7 +1065,7 @@ def _start_snapshot_build(group: str, universe: list[dict[str, Any]]) -> dict[st
         if not ticker:
             return None
         try:
-            df = get_historical_data(ticker, days=_SNAPSHOT_FETCH_DAYS)
+            df = get_rescaled_history(ticker, days=_SNAPSHOT_FETCH_DAYS)
             if df is None or len(df) < 2:
                 return None
             series = _series_from_df(df)
@@ -1148,12 +1148,17 @@ _LOSERS_RE = re.compile(
 
 
 def _snapshot_rows_for_group(group: str) -> list[dict[str, Any]]:
-    """Fresh precomputed snapshot rows for the market group, or [] if unavailable.
-    The snapshot is built from the NSE universe, so it only serves NSE queries."""
+    """The precomputed snapshot rows for the market group, or [] if unavailable.
+    The snapshot is built from the NSE universe, so it only serves NSE queries.
+
+    Of any age: they hold the last session's closes until the next one ends,
+    also over a weekend. With an age limit the answer came from a scan of the
+    whole market inside this small server instead."""
     if group != "NSE" or stock_snapshot_service is None:
         return []
     try:
-        return stock_snapshot_service.get_snapshot_rows() or []
+        # A copy: one caller sorts the rows, and this can be the cache's own list.
+        return list(stock_snapshot_service.get_snapshot_rows(max_age_hours=None) or [])
     except Exception as exc:  # noqa: BLE001
         print(f"[AskAI] snapshot read failed: {exc}")
         return []
@@ -1640,7 +1645,7 @@ def _stock_snapshot(ticker: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
         from app.services import stock_ai_service as sai
 
-        raw = get_historical_data(ticker, days=400)
+        raw = get_rescaled_history(ticker, days=400)
         if raw is None or len(raw) < 30:
             return None, None
         frame = sai._add_indicators(sai._prepare_df(raw))

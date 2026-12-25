@@ -28,6 +28,17 @@ WEEKEND_SESSIONS = np.array([
 ], dtype="datetime64[D]")
 
 
+def one_bar_a_day(bars: pd.DataFrame) -> pd.DataFrame:
+    """Daily bars, oldest first, with every day once: of two, the later stamp stays.
+
+    Stored files hold days from two sources: Yahoo's chart stamps a day at its opening
+    bell (03:45 UTC), yfinance at midnight. About half the days of Reliance and TCS were
+    in there twice, so what counted as a year of prices was only six months.
+    """
+    again = bars["date"].dt.normalize().duplicated(keep="last")
+    return bars[~again].reset_index(drop=True) if again.any() else bars
+
+
 def rescale_history(bars: pd.DataFrame, volumes: bool = False) -> pd.DataFrame:
     """Daily bars (date, open, high, low, close, volume) with every price on today's scale.
 

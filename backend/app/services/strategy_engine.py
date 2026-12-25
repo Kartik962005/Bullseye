@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from app.core.supabase_client import supabase
 from app.services import llm_client, price_store, stock_snapshot_service
+from app.services.price_rescaling import rescale_history
 
 
 DISCLAIMER = (
@@ -525,13 +526,13 @@ def _load_prices(ticker: str) -> pd.DataFrame | None:
     try:
         df = price_store.read_prices(ticker)
         if df is not None and len(df) >= 90:
-            return df
+            return rescale_history(df)
     except Exception:  # noqa: BLE001
         pass
     try:
-        from app.services.data_service import get_historical_data
+        from app.services.data_service import get_rescaled_history
 
-        df = get_historical_data(ticker, days=500)
+        df = get_rescaled_history(ticker, days=500)
         if df is not None and len(df) >= 90:
             return df
     except Exception as exc:  # noqa: BLE001

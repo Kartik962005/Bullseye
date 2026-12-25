@@ -1,7 +1,7 @@
 import requests
 import yfinance as yf
 from app.core.bounded_cache import BoundedCache
-from app.services.price_rescaling import rescale_history
+from app.services.price_rescaling import one_bar_a_day, rescale_history
 import pandas as pd
 import time
 import os
@@ -345,6 +345,23 @@ def _normalize_ohlcv_frame(df: pd.DataFrame):
     return clean.reset_index(drop=True)
 
 
+def _exchange_day(meta: dict, stamp: float | None = None) -> str | None:
+    """The exchange's own date of a Yahoo time stamp; without one, of the last trade."""
+    stamp = meta.get("regularMarketTime") if stamp is None else stamp
+    if not stamp:
+        return None
+    return datetime.fromtimestamp(stamp + (meta.get("gmtoffset") or 0), timezone.utc).date().isoformat()
+
+
+def _missing_last_close(meta: dict, stamp: float) -> float | None:
+    """The close Yahoo leaves out of its newest daily bar from midnight to about 07:30 IST.
+
+    The bar still has its open, high, low and volume, and the header has the last price.
+    Without this the whole session was dropped: at night the charts ended a day early.
+    """
+    return meta.get("regularMarketPrice") if _exchange_day(meta) == _exchange_day(meta, stamp) else None
+
+
 def _fetch_yahoo_chart_data(ticker: str, range_key: str = "1y", interval: str = "1d"):
     last_error = None
     params = {
@@ -353,6 +370,11 @@ def _fetch_yahoo_chart_data(ticker: str, range_key: str = "1y", interval: str = 
         "includePrePost": "false",
         "events": "div,splits",
     }
+    if range_key == "max":
+        # Asked for its longest range Yahoo sends a bar a month, whatever the interval.
+        # Asked from the first day on, it sends them all.
+        del params["range"]
+        params.update(period1=0, period2=int(time.time()))
 
     for host in ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]:
         url = f"https://{host}/v8/finance/chart/{ticker}"
@@ -379,15 +401,21 @@ def _fetch_yahoo_chart_data(ticker: str, range_key: str = "1y", interval: str = 
                     values.extend([default] * (row_count - len(values)))
                 return values[:row_count]
 
+            closes = values_for("close")
+            if interval == "1d" and closes[-1] is None:
+                closes[-1] = _missing_last_close(result.get("meta") or {}, timestamps[-1])
+
             rows = {
                 "date": pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(None),
                 "open": values_for("open"),
                 "high": values_for("high"),
                 "low": values_for("low"),
-                "close": values_for("close"),
+                "close": closes,
                 "volume": values_for("volume", 0),
             }
             df = _normalize_ohlcv_frame(pd.DataFrame(rows))
+            if interval == "1d":
+                df = one_bar_a_day(df)
             if df.empty:
                 raise ValueError(f"No valid Yahoo chart rows for ticker '{ticker}'.")
             return df
@@ -747,7 +775,28 @@ def get_fundamentals_data(ticker: str):
     return result
 
 
+# Past about six years a line has more days than a screen has points.
+_WEEKLY_AFTER_BARS = 1500
+
+
+def _traded_days(daily: pd.DataFrame) -> pd.DataFrame:
+    """Without the exchange holidays that Yahoo fills with a price from before later
+    splits: one-day spikes that nobody traded, a few in most histories before 2006."""
+    close = daily["close"]
+    spike = ((close / close.shift(1) - 1).abs() > 0.2) & ((close / close.shift(-1) - 1).abs() > 0.2)
+    return daily[~(spike & (daily["volume"] == 0))].reset_index(drop=True)
+
+
+def _weekly(daily: pd.DataFrame) -> pd.DataFrame:
+    """One bar a week, stamped with the week's last session."""
+    week = daily["date"].dt.to_period("W")
+    bars = daily.groupby(week, sort=True).agg({"date": "last", "open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    return bars.reset_index(drop=True)
+
+
 def get_chart_data(ticker: str, range_key: str = "1y"):
+    """Bars for a price chart. Daily ones are on one scale: a demerger or a bonus that
+    Yahoo has not carried back would otherwise draw as a crash."""
     range_key = (range_key or "1y").lower()
     cache_key = f"{ticker}:{range_key}"
     now = time.time()
@@ -769,9 +818,10 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
     if range_key in {"1m", "1mo", "1y"}:
         try:
             days = 45 if range_key in {"1m", "1mo"} else 365
-            df = get_historical_data(ticker, days=days)
+            df = get_rescaled_history(ticker, days=days)
             if range_key in {"1m", "1mo"}:
                 df = df.tail(31).copy()
+            df = df.round(4)
             if not df.empty:
                 _cache_frame(_chart_cache, cache_key, df, CHART_TTL, CHART_CACHE_LIMIT)
                 return df
@@ -783,7 +833,7 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
     except Exception as exc:
         print(f"[Chart] Direct Yahoo chart failed for {ticker}: {exc}")
         if range_key in {"1y", "1m", "1mo"}:
-            df = get_historical_data(ticker, days=365)
+            df = get_rescaled_history(ticker, days=365)
             if range_key in {"1m", "1mo"}:
                 df = df.tail(31).copy()
         else:
@@ -793,21 +843,41 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
 
     if df.empty:
         raise ValueError(f"No valid chart data for ticker '{ticker}'.")
+    if interval == "1d":
+        df = rescale_history(_traded_days(df))
+        if len(df) > _WEEKLY_AFTER_BARS:
+            df = _weekly(df)
+    df = df.round(4)  # Yahoo's 490.8500061035156 is 490.85, in half the bytes
     _cache_frame(_chart_cache, cache_key, df, CHART_TTL, CHART_CACHE_LIMIT)
     return df
+
+
+def _newest_price(answer: dict) -> dict:
+    """The latest price, its day and the day's move, from five daily bars and their header.
+
+    For one share in 150 the header is stuck on an old trade while the bars go on: on 24 Dec
+    2026 HEG's said 248.50, from 21 September, and the share had closed at 323.25. From
+    midnight to about 07:30 IST it is the other way round: the last bar has no close yet.
+    """
+    meta = answer["meta"]
+    closes = answer["indicators"]["quote"][0].get("close") or []
+    bars = [(_exchange_day(meta, stamp), float(close)) for stamp, close in zip(answer.get("timestamp") or [], closes) if close]
+    day, price = _exchange_day(meta), float(meta["regularMarketPrice"])
+    if bars and bars[-1][0] > (day or ""):
+        day, price = bars[-1]
+    earlier = [close for bar_day, close in bars if bar_day < (day or "")]
+    before = earlier[-1] if earlier else float(meta["chartPreviousClose"])
+    change = (price - before) / before * 100 if before > 0 else 0.0
+    return {"price": round(price, 2), "change_percent": round(change, 2), "day": day}
 
 
 def _fetch_quote_from_chart_api(ticker: str, timeout: float = 3.0, use_backup_host: bool = True):
     hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"] if use_backup_host else ["query1.finance.yahoo.com"]
     for host in hosts:
-        base_url = f"https://{host}/v8/finance/chart/{ticker}?interval=1m&range=1d"
+        base_url = f"https://{host}/v8/finance/chart/{ticker}?interval=1d&range=5d"
         try:
             response = requests.get(base_url, headers=YAHOO_HEADERS, timeout=timeout)
-            meta = response.json()['chart']['result'][0]['meta']
-            live_price = float(meta['regularMarketPrice'])
-            prev_close = float(meta['chartPreviousClose'])
-            change_pct = ((live_price - prev_close) / prev_close * 100) if prev_close > 0 else 0.0
-            result = {"price": round(live_price, 2), "change_percent": round(change_pct, 2)}
+            result = _newest_price(response.json()['chart']['result'][0])
             _quote_cache[ticker] = {'data': result, 'ts': time.time()}
             return result
         except Exception:
@@ -876,7 +946,7 @@ def _get_latest_quotes_from_price_table(tickers: list[str]):
         latest = float(latest)
         previous = float(previous) if previous else latest
         change_pct = ((latest - previous) / previous * 100) if previous > 0 else 0.0
-        result = {"price": round(latest, 2), "change_percent": round(change_pct, 2)}
+        result = {"price": round(latest, 2), "change_percent": round(change_pct, 2), "day": str(rows[0].get("date"))[:10]}
         results[ticker] = result
         _quote_cache[ticker] = {"data": result, "ts": time.time()}
 
@@ -1030,6 +1100,13 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False,
     # ── Save to RAM ────────────────────────────────────────────────────────────
     _cache_frame(_hist_cache, ticker, df, HIST_TTL, HIST_CACHE_LIMIT)
     return df
+
+
+def get_rescaled_history(ticker: str, days: int = 365, allow_stale: bool = False) -> pd.DataFrame:
+    """get_historical_data, with prices from before a demerger, bonus or split on today's
+    scale. For everything that reads a price history as one line; only the sell list and
+    the grading of its calls need the prices as Yahoo sends them."""
+    return rescale_history(get_historical_data(ticker, days=days, allow_stale=allow_stale))
 
 
 def _save_history(ticker: str, df: pd.DataFrame) -> None:

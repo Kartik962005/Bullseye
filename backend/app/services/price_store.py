@@ -9,6 +9,7 @@ import pandas as pd
 import requests
 
 from app.core.supabase_client import supabase, supabase_key, supabase_url
+from app.services.price_rescaling import one_bar_a_day
 
 BUCKET = "stock-prices"
 PRICE_PREFIX = "prices"
@@ -60,7 +61,7 @@ def _normalize_prices(df: pd.DataFrame | None) -> pd.DataFrame:
         out[col] = pd.to_numeric(out[col], errors="coerce")
     out = out.dropna(subset=OHLCV_COLUMNS)
     out = out[OHLCV_COLUMNS].drop_duplicates(subset=["date"], keep="last")
-    return out.sort_values("date").reset_index(drop=True)
+    return one_bar_a_day(out.sort_values("date").reset_index(drop=True))
 
 
 _thread_local = threading.local()
