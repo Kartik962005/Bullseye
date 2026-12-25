@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from statistics import median
 from typing import Any
 
 import sqlglot
@@ -226,6 +227,14 @@ def _normalise_for_executor(node: exp.Select) -> exp.Select:
     return node
 
 
+def _limit_of(node: exp.Expression) -> int | None:
+    limit = node.args.get("limit")
+    try:
+        return int(limit.expression.name)
+    except (AttributeError, ValueError):
+        return None
+
+
 def _execute(node: exp.Expression, rows: list[dict[str, Any]]) -> tuple[list[str], list[tuple]]:
     result = sqlglot_execute(node.sql(), tables={TABLE: rows})
     return list(result.columns), list(result.rows)
@@ -242,6 +251,7 @@ def _payload(
     explanation: str,
     source: str,
     provider: str | None = None,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     dicts = [dict(zip(columns, r)) for r in data_rows]
     by_key: dict[str, dict[str, Any]] = {}
@@ -272,6 +282,8 @@ def _payload(
         "generated_sql": generated_sql,
         "mode": mode,
         "count": len(cards) if cards else len(dicts),
+        # The list stops at the query's LIMIT, so more shares may fit than it shows.
+        "more": bool(limit) and len(dicts) >= limit,
         "columns": columns,
     }
     if provider:
@@ -281,7 +293,10 @@ def _payload(
     # query that simply matched nothing keeps rows=[] and gets NO table, so it
     # reads as an honest "no matches" rather than an empty grid.
     if key is None and dicts:
-        payload["table"] = {"columns": columns, "rows": [list(r) for r in data_rows]}
+        # Shares without a sector would make a group with no name.
+        named = [list(r) for r in data_rows if r and r[0] is not None]
+        payload["table"] = {"columns": columns, "rows": named}
+        payload["count"] = len(named)
     return payload
 
 
@@ -293,6 +308,20 @@ NIFTY_50 = (
     "MAXHEALTH NESTLEIND NTPC ONGC POWERGRID RELIANCE SBILIFE SBIN SHRIRAMFIN SUNPHARMA "
     "TATACONSUM TMPV TATASTEEL TCS TECHM TITAN TRENT ULTRACEMCO WIPRO"
 ).split()
+
+
+def nifty_multiples() -> dict[str, float]:
+    """What the companies of the Nifty 50 cost together: their market value over their profits and over their book value.
+    Empty when the table has too few of them."""
+    rows = [row for row in get_snapshot_rows(max_age_hours=None) or [] if row.get("symbol") in NIFTY_50 and str(row.get("ticker") or "").endswith(".NS")]
+    found: dict[str, float] = {}
+    for name, column in (("pe", "trailing_pe"), ("pb", "price_to_book")):
+        known = [(float(row["market_cap_cr"]), float(row[column])) for row in rows if (row.get("market_cap_cr") or 0) > 0 and (row.get(column) or 0) > 0]
+        if len(known) > 40:
+            found |= {name: sum(cap for cap, _ in known) / sum(cap / ratio for cap, ratio in known), f"typical_{name}": median(ratio for _, ratio in known), f"companies_{name}": len(known)}
+    return found
+
+
 PSU_BANKS = "SBIN PNB BANKBARODA CANBK UNIONBANK BANKINDIA INDIANB IOB UCOBANK CENTRALBK MAHABANK PSB".split()
 # Indian themes that cut across Yahoo's broad sectors ("defence" is not a
 # sector, and Industrials alone ranks L&T and Adani Ports first).
@@ -305,6 +334,9 @@ THEMES = {
     "auto ancillaries / auto parts": (
         "BOSCHLTD MOTHERSON UNOMINDA SONACOMS BHARATFORG EXIDEIND ARE&M MRF APOLLOTYRE BALKRISIND CEATLTD "
         "ENDURANCE SUNDRMFAST SCHAEFFLER TIINDIA ZFCVINDIA JBMA MINDACORP CRAFTSMAN GABRIEL"
+    ).split(),
+    "metals and mining": (
+        "TATASTEEL JSWSTEEL HINDALCO VEDL HINDZINC JINDALSTEL JSL SAIL NMDC NATIONALUM HINDCOPPER APLAPOLLO LLOYDSME WELCORP RATNAMANI COALINDIA GMDCLTD MOIL"
     ).split(),
     "Tata group": (
         "TCS TATASTEEL TMPV TMCV TATAPOWER TATACONSUM TATACOMM TATAELXSI TATACHEM TITAN TRENT VOLTAS "
@@ -339,8 +371,8 @@ def _nl_system_prompt(sectors: list[str]) -> str:
         "Everything else is a screen, including: a company name (tell me about TCS -> its row), "
         "a number from the data (P/E of Infosys -> its row; how many stocks have RSI below 30 -> "
         "SELECT COUNT(*) AS stocks ...), a comparison of named companies, and sector questions.\n\n"
-        "summary: one short sentence saying how you read the request, with the thresholds you "
-        "chose, e.g. \"Small caps (under ₹30,000 cr) ranked by 1-week return.\"\n"
+        "summary: one short sentence in plain words, never with column names, saying how you read "
+        "the request, with the thresholds you chose, e.g. \"Small caps (under ₹30,000 cr) ranked by 1-week return.\"\n"
         "caveat: one short sentence ONLY if the request needs data this table doesn't have and "
         "you used the closest substitute (all-time high -> 52-week high; 10-year or 3/5-year "
         "history, quarterly trend, FII/promoter holding, free cash flow, ROCE, order book -> "
@@ -476,6 +508,7 @@ def _sql_path(prompt: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
             else "Your SQL ran but matched no stocks. Try loosening a condition."
         ),
         source="Raw SQL over Supabase stock_snapshot (sandboxed)",
+        limit=_limit_of(node),
     )
 
 
@@ -559,6 +592,7 @@ def _nl_path(prompt: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
         ),
         source="AI (Groq) natural-language → SQL over stock_snapshot",
         provider=provider,
+        limit=_limit_of(node),
     )
     payload["summary"] = summary or None
     payload["caveat"] = caveat

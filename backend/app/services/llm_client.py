@@ -281,21 +281,35 @@ def _call_provider(provider: str, messages, temperature: float, max_tokens: int,
 
 _EM_DASH = re.compile(r"[ \t]*—[ \t]*")
 _SPACED_EN_DASH = re.compile(r"[ \t]+–[ \t]+")
+# "**Industry norms** — some sectors ..." at the start of a line introduces the term.
+_TERM_DASH = re.compile(r"^([ \t]*(?:[-*•][ \t]+|\d+[.)][ \t]+)?\*\*[^*\n]+\*\*)[ \t]*[—–][ \t]*", re.MULTILINE)
+
+
+# Signs that say in one character what a reader should not have to decode.
+_SIGNS = (("≈", "about"), ("≥", "at least"), ("≤", "at most"))
 
 
 def plain_dashes(text: str) -> str:
-    """Swap the em dashes models love for plain punctuation in user-facing prose.
+    """Swap the em dashes and signs models love for plain words in user-facing prose.
 
     A spaced or unspaced em dash becomes ", ", and so does a spaced en dash used
     as a dash. Number ranges written with an unspaced en dash are left alone.
     """
     if not text:
         return text
+    text = re.sub(r"(?<=\|)[ \t]*[—–-][ \t]*(?=\|)", "  ", text)  # An empty cell of a table.
+    text = _TERM_DASH.sub(r"\1: ", text)
     text = _EM_DASH.sub(", ", text)
     text = _SPACED_EN_DASH.sub(", ", text)
     text = re.sub(r",\s*,", ",", text)
     text = re.sub(r",\s*([.!?:;)])", r"\1", text)
     text = re.sub(r"(^|\n), ", r"\1", text)
+    for sign, words in _SIGNS:
+        text = re.sub(rf"(^|[(\[\n])?[ \t]*{sign}[ \t]*", lambda m: f"{m.group(1)}{words} " if m.group(1) is not None else f" {words} ", text)
+    text = re.sub(r"\babout about\b", "about", re.sub(r"(?<![~\w])~(?=[₹$\d])", "about ", text))
+    text = re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", text)
+    # Hyphens and spaces that never break leave ragged lines on a phone.
+    text = re.sub(r"(\d)[\u00a0\u202f ]+%", r"\1%", text.replace("\u2011", "-"))
     return text
 
 

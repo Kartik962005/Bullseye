@@ -469,6 +469,15 @@ def catalog_stocks() -> list[dict[str, Any]]:
             for r in get_snapshot_rows(max_age_hours=None)
             if r.get("ticker")
         ]
+    else:
+        # stocks.ts says "Sun Pharma"; the table has the registered name. People type either.
+        try:
+            registered = {str(r.get("symbol")): r.get("name") for r in get_snapshot_rows(max_age_hours=None)}
+        except Exception:  # noqa: BLE001 - the everyday names still work
+            registered = {}
+        for row in rows:
+            if row["exchange"] == "NSE" and registered.get(row["symbol"]):
+                row["full_name"] = registered[row["symbol"]]
     if rows:
         _catalog_cache = rows
     return rows

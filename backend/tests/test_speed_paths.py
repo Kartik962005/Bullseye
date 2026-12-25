@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from app.services import data_service as ds
-from app.strategies.nlp_backtester import _run_crossover, _run_stop_loss, _run_target_exit, columns_used
+from app.strategies.rule_columns import columns_used, with_columns
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -89,56 +89,13 @@ class RsiTests(unittest.TestCase):
 
 
 class ColumnsUsedTests(unittest.TestCase):
-    def test_columns_and_aliases(self):
-        self.assertEqual(
-            columns_used("(df['SMA_50'] > df['SMA_200']) & (df['rsi'] < 30)", 'df["MACD_hist"] > 0'),
-            {"SMA_50", "SMA_200", "RSI_14", "MACD_hist"},
-        )
+    def test_only_the_columns_that_a_rule_reads_are_made(self):
+        names = columns_used("(df['SMA_50'] > df['SMA_200']) & (df['rsi'] < 30)", 'df["MACD_hist"] > 0')
+        self.assertEqual(names, {"SMA_50", "SMA_200", "rsi", "MACD_hist"})
         self.assertEqual(columns_used(None, ""), set())
-
-
-def _frame(closes, highs=None, lows=None):
-    n = len(closes)
-    closes = np.asarray(closes, dtype=float)
-    return pd.DataFrame({
-        "date": pd.bdate_range("2024-01-01", periods=n),
-        "open": closes,
-        "close": closes,
-        "high": np.asarray(highs if highs is not None else closes, dtype=float),
-        "low": np.asarray(lows if lows is not None else closes, dtype=float),
-        "day_return": pd.Series(closes).pct_change().fillna(0).to_numpy() * 100,
-    })
-
-
-class RunnerTests(unittest.TestCase):
-    """Known answers for the array-based simulators."""
-
-    def test_crossover_enters_and_exits_on_signals(self):
-        df = _frame([100, 100, 100, 90, 95, 110, 120, 118])
-        trades, open_trade = _run_crossover(df, "df['close'] < 95", "df['close'] > 115")
-        self.assertEqual(len(trades), 1)
-        self.assertEqual((trades[0]["buy_price"], trades[0]["sell_price"]), (90.0, 120.0))
-        self.assertIsNone(open_trade)
-
-    def test_target_exit_hits_target(self):
-        df = _frame([100, 100, 100, 101, 104, 103], highs=[100, 100, 100, 102, 106, 104])
-        trades, _ = _run_target_exit(df, "df['day_return'] < 0.5", 5, "up")
-        self.assertEqual(trades[0]["sell_price"], 105.0)
-
-    def test_trailing_stop_follows_the_peak(self):
-        closes = [100, 100, 100, 110, 120, 113, 108]
-        df = _frame(closes, highs=closes, lows=closes)
-        trades, _ = _run_stop_loss(df, "df['close'] == 100", 5, trailing=True)
-        # Bought at 100 on the 3rd bar, peak 120, 5% trailing stop at 114 hit on 113.
-        first = trades[0]
-        self.assertEqual(first["buy_price"], 100.0)
-        self.assertEqual(first["sell_price"], 114.0)
-
-    def test_open_position_reported(self):
-        df = _frame([100, 100, 100, 101, 102, 103])
-        trades, open_trade = _run_crossover(df, "df['close'] == 100", "df['close'] > 200")
-        self.assertEqual(trades, [])
-        self.assertEqual(open_trade["current_price"], 103.0)
+        bars = pd.DataFrame({"date": pd.bdate_range("2024-01-01", periods=60), **{name: np.arange(60.0) + 1 for name in ("open", "high", "low", "close", "volume")}})
+        self.assertEqual(set(with_columns(bars, names).columns) - set(bars.columns), names)
+        self.assertEqual(set(bars.columns), {"date", "open", "high", "low", "close", "volume"})  # The stored frame stays as it is.
 
 
 if __name__ == "__main__":

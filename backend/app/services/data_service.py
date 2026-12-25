@@ -794,6 +794,11 @@ def _weekly(daily: pd.DataFrame) -> pd.DataFrame:
     return bars.reset_index(drop=True)
 
 
+def _short(bars: pd.DataFrame) -> pd.DataFrame:
+    """Yahoo's 490.8500061035156 is 490.85, in half the bytes."""
+    return bars.assign(**{name: bars[name].round(4) for name in ("open", "high", "low", "close")})
+
+
 def get_chart_data(ticker: str, range_key: str = "1y"):
     """Bars for a price chart. Daily ones are on one scale: a demerger or a bonus that
     Yahoo has not carried back would otherwise draw as a crash."""
@@ -821,7 +826,7 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
             df = get_rescaled_history(ticker, days=days)
             if range_key in {"1m", "1mo"}:
                 df = df.tail(31).copy()
-            df = df.round(4)
+            df = _short(df)
             if not df.empty:
                 _cache_frame(_chart_cache, cache_key, df, CHART_TTL, CHART_CACHE_LIMIT)
                 return df
@@ -847,7 +852,7 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
         df = rescale_history(_traded_days(df))
         if len(df) > _WEEKLY_AFTER_BARS:
             df = _weekly(df)
-    df = df.round(4)  # Yahoo's 490.8500061035156 is 490.85, in half the bytes
+    df = _short(df)
     _cache_frame(_chart_cache, cache_key, df, CHART_TTL, CHART_CACHE_LIMIT)
     return df
 

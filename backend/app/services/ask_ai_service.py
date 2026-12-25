@@ -1,16 +1,13 @@
 """Ask AI - a RAG-style market assistant.
 
-Pipeline: the user asks anything in natural language. We classify the intent,
-and when the question is quantitative we compute the answer on our own OHLCV
-data (single-stock backtest, cross-stock scan, technical read, or holding ROI)
-using the existing backtest engine. An LLM (Groq, with Gemini fallback) then
-narrates the computed numbers in a rigorous, honest analyst voice. For purely
-conceptual questions the LLM answers directly.
+The user asks anything in plain words. Where the question needs numbers, they are
+worked out from our own prices first: a trading rule tested on one share or on the
+largest companies, a list of shares, the day's movers, a price, an indicator. A
+language model then puts those numbers into words, and only answers by itself what
+needs no numbers.
 
-Security note: user prompts are never executed as code. Strategies are
-translated into a small set of whitelisted pandas boolean expressions by the
-existing nlp_backtester and evaluated with no builtins -- the same constrained
-path the rest of the app uses.
+Security note: user prompts are never executed as code. A trading rule becomes a small
+set of allowlisted pandas conditions (expression_guard) that run without builtins.
 """
 
 import datetime as dt
@@ -20,35 +17,29 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
-from app.services import llm_client
+from app.services import llm_client, rule_report, strategy_engine
 from app.services.relevance_guard import LLM_RULE, OFF_TOPIC_REPLY, is_off_topic_marker, small_talk_reply
+from app.services.daily_signal_engine import market_calendar
 from app.services.data_service import get_rescaled_history
-from app.services.screener_service import screen_stocks
-from app.services.stock_ai_service import run_stock_ai_search
+from app.services.intelligent_screener_service import intelligent_smart_search
+from app.services.market_answer import Said, call_on, facts_about, in_full, market_answer, only_when
+from app.services.rule_chat import ON_ALL, ON_THE_LIST, Asked, NoRule, test_asked, wants_a_test
+from app.services.rule_scan import FIVE_YEARS, prices_for_a_test, scan_rule, shares_in_words, shares_that_fit, worth_watching
+from app.services.share_lookup import against, kind_of, look_up
+from app.services.share_finder import INDICES, find_share, find_shares, index_in, index_name, without_names
+from app.services.stock_ai_service import answer_about_share, index_beside
 
 try:  # Persistent precomputed market snapshot (built off-server, read here).
     from app.services import stock_snapshot_service
 except Exception:  # noqa: BLE001 - degrade to live scans if unavailable
     stock_snapshot_service = None
-from app.strategies.nlp_backtester import (
-    columns_used,
-    _prepare_df,
-    _rule_engine_fallback,
-    _run_crossover,
-    _run_simple,
-    _run_stop_loss,
-    _run_target_exit,
-    _summary,
-    _eval_safe,
-    run_custom_backtest,
-    translate_strategy,
-)
+from app.strategies.rule_reader import limits_of
+from app.strategies.rule_test import costs_of, run_rule
+from app.strategies.rule_words import rule_in_words
 
 # How many stocks a cross-universe scan covers, ranked LARGEST FIRST by market
 # cap (see rank_by_market_cap). Scanning fetches years of history per stock, so
@@ -70,11 +61,7 @@ from app.strategies.nlp_backtester import (
 # 150 largest by default: on Render's free tier (0.1 CPU) 500 stocks could
 # not finish inside the budget anyway, and the extra threads slowed the rest.
 SCAN_LIMIT = max(5, min(int(os.getenv("ASK_AI_SCAN_LIMIT", "150")), 5000))
-_SCAN_WORKERS = max(4, min(int(os.getenv("ASK_AI_SCAN_WORKERS", "8")), 48))
 _SCAN_BUDGET_SEC = max(5.0, float(os.getenv("ASK_AI_SCAN_BUDGET_SEC", "20")))
-# The "save as daily alert" check re-runs the rule on ~60 stocks; it runs
-# alongside the written answer and gets this much time.
-_ALERT_CHECK_BUDGET_SEC = float(os.getenv("ASK_AI_ALERT_CHECK_SEC", "6"))
 
 # ── Daily-moves snapshot config ──────────────────────────────────────────────
 # Movers/circuit questions are answered from a background snapshot of recent
@@ -90,55 +77,28 @@ _SNAPSHOT_FETCH_DAYS = 45        # history window fetched per stock for the snap
 _MOVERS_WARMUP_WAIT = 25         # secs a movers query waits for a cold cache to seed
 _MOVERS_MIN_ROWS = 25            # stop the warmup wait early once this many are in
 
-ANALYST_SYSTEM_PROMPT = """
-You are Bullseye's AI market analyst. You are a rigorous, skeptical quant who
-talks like a sharp friend, not a hype machine. You help retail investors test
-trading ideas honestly.
+NUMBERS_SYSTEM_PROMPT = """
+You are Bullseye's market analyst, honest and careful. The user asks about
+numbers that the app worked out from past prices.
 
-Core principles you ALWAYS follow:
-- Separate WIN RATE from PROFITABILITY. A high win rate with tiny wins and rare
-  huge losses is a trap; say so when the numbers show it.
-- ALWAYS compare a strategy to simply buying and holding over the same window.
-  If buy-and-hold beat the strategy, lead with that.
-- Flag overfitting, small sample sizes (few trades), survivorship bias, and the
-  fact that transaction costs and slippage will eat into returns.
-- Prefer out-of-sample / walk-forward thinking. A backtest is a hypothesis, not
-  proof.
-- Be concrete and conversational. Short paragraphs. Use a few bullet points when
-  listing numbers. No corporate filler, no disclaimers spam.
-- End with a clear, practical verdict and one sensible next step to try.
-
-Hard rules:
-- Use ONLY the numbers provided to you. Never invent prices, returns, dates, or
-  statistics. If a number is not provided, say you don't have it.
-- Answer the user directly. Do NOT narrate the request back ("the user asked…"),
-  and do NOT describe how the numbers were produced, our database, queries, or any
-  internal/backend process.
-- This is educational analysis on historical data, not financial advice. State
-  this briefly, once, only when giving a verdict on a strategy.
-- Never claim a strategy is guaranteed or risk-free.
-""".strip()
-
-# The movers/lookup persona. The user just wants a clean list of stocks (top
-# gainers/losers/circuit movers) — not an essay about how we got the numbers.
-MOVERS_SYSTEM_PROMPT = """
-You are Bullseye's market assistant. The user wants a list of stocks for a given day — the biggest
-gainers, the biggest losers, or names that moved to a circuit. You will be handed the ranked list.
-Your only job is to present it to the user clearly and directly.
-
-How to answer:
-- Speak to the user in the second person ("you"). NEVER narrate their request back to them
-  ("the user asked…", "you asked…") and NEVER describe how the data was produced, our database,
-  our queries, approximations, or any internal/backend process.
-- Lead with the answer. Give a clean, ranked, scannable list: each stock with its % move and
-  closing price. A one-line intro is fine; then bullets or a compact list.
-- Keep extra commentary to a minimum — at most one short, natural sentence if it genuinely helps.
-- Do NOT add a verdict, a buy-and-hold comparison, a "next step", or trading advice. Just the list.
-
-Hard rules:
-- Use ONLY the stocks and numbers provided. Never invent tickers, prices, or percentages.
-- You may state the session date once, plainly, if it is given. Do not over-explain or apologize,
-  and do not lecture about live feeds vs historical data.
+How to answer, in at most 80 words of plain sentences, without headings, bullet
+points or tables, for somebody new to trading:
+- Answer the question in the first sentence. Then give the reason.
+- Use only the numbers supplied, in digits with at most one decimal, such as
+  12.3%. Never work out or guess another one. If they do not answer the
+  question, say so.
+- Fewer than half of the trades winning is a low share of winners. A rule can
+  lose less than holding and still lose money.
+- If the question takes something for granted that the numbers do not show, such as
+  a loss where there was a profit, say so in the first sentence.
+- A change that you suggest must not be in the rule already, and nobody knows
+  what it does before it is tested.
+- An RSI over 70 or under 30 says how fast a price moved, not where it goes.
+- Use the company's name instead of its ticker code, and words instead of signs
+  or code. Never use em dashes.
+- Past results do not promise future ones. Never call a rule or a share safe or
+  sure, and never advise buying or selling.
+- Do not describe how the numbers were made.
 """.strip()
 
 # The general-assistant persona. This is a true financial-research assistant
@@ -154,145 +114,66 @@ How to answer:
 - Give clear, structured, beginner-friendly answers. Define jargon the first time you use it
   (e.g. briefly say what RSI or a golden cross is before relying on it).
 - Use short paragraphs, and bullet points when you list things. Be concrete; skip corporate filler.
+- People read this on a phone. Keep it under about 150 words unless the user asks for more detail.
+- Write formulas in plain words ("P/E = share price ÷ earnings per share"), never in LaTeX or other code.
+- The reader is in India: use rupees in examples.
 - When the app gives you context (a selected stock, indicators, a prediction, a trend), use those EXACT
   numbers and refer to them directly. Never invent prices, returns, dates, or statistics.
 - If you cannot answer something from the information you have, say so honestly rather than guessing.
 
-What you can do in this app:
-- This app sits on a backtesting/scanning engine over Bullseye's own historical OHLCV data. When a request
-  needs real numbers — backtesting a rule, scanning the universe, a stock's technicals, or the day's biggest
-  movers — tell the user you can run it and show how to phrase it, e.g.
-  "backtest: buy RELIANCE when RSI crosses below 30, sell at 70", "scan all NSE stocks for a golden cross",
-  or "show me the top gainers on Friday".
+About Bullseye:
+- It answers a question with real numbers when the question names a company, a list or a rule, for example
+  "Is TCS expensive compared with its sector?", "Banks below book value", "Backtest: buy RELIANCE when RSI crosses
+  below 30, sell when it crosses 70" or "Show me the top gainers on Friday". Other parts of the app run those: when
+  this question needs such numbers, suggest one question like these, in the user's own subject, and stop there.
+- Every evening it publishes up to three calls for the next day on its home page, and every result on its Record page.
+- NSE trades from 9:15 AM to 3:30 PM, Monday to Friday, without a break.
 
 Honesty and safety rules (always follow):
-- You do NOT have a live or real-time market feed. You cannot quote today's live price, breaking news, or
-  intraday circuit hits as they happen. Say so plainly, and offer what you CAN do from historical data.
+- You see no prices or news here except those that you are given. Never guess one, and never say why a price
+  or the market moved.
 - Do not guarantee profits and do not give personalized financial advice. Any prediction or backtest is
   uncertain; remind the user that past performance does not guarantee future results and that they should
   do their own research. State this briefly when you give an actual recommendation or market outlook.
-""".strip() + "\n- " + LLM_RULE
+""".strip()
 
 SCREENER_SYSTEM_PROMPT = """
-You are Bullseye's stock screener assistant. The user asked for stocks matching
-fundamental, technical, momentum, sector, dividend, quality, or valuation criteria.
-You will be handed computed screener rows from Bullseye's market snapshot.
+You are Bullseye's stock screener assistant. The user asked for shares that fit
+some conditions. The app has found them, and it shows the whole list in a table
+right under your answer.
 
 How to answer:
-- Lead with a direct shortlist, not a lecture.
-- Use only the rows and metrics supplied. Never invent companies or numbers.
-- Mention when a metric is a proxy because the exact requested field is not in
-  the snapshot.
-- Keep the tone practical: what matched, why it matched, and one sensible next
-  step such as opening the screener or backtesting the shortlist.
-- Do not say you lack market data when rows are supplied.
+- Two or three short sentences, at most 60 words. Say how many shares fit, and
+  name the two or three that stand out and the number that makes them stand out.
+- Say nothing that the numbers do not show: no guesses about risk or liquidity.
+  A low share price does not make a share cheap, and a high one not dear.
+- Do NOT list or tabulate the shares: the table under your answer does that.
+- Use company names, not ticker codes, and only the numbers supplied. Never
+  invent companies or numbers.
+- If the data lacks something the user asked for, say what was used instead.
+- Do not recommend buying or selling any of them.
 """.strip()
 
 
 # ── Ticker resolution ────────────────────────────────────────────────────────
-# Tokens that are far more often used as exchange/index references than as the
-# specific listed company that happens to share the symbol (e.g. BSE Ltd). We
-# only treat these as a stock when explicitly qualified.
-_AMBIGUOUS_SYMBOLS = {"NSE", "BSE", "NIFTY", "SENSEX", "BANKNIFTY", "NIFTY50", "INDEX"}
-
-
-def _resolve_ticker(prompt: str, known_stocks: list[dict[str, Any]] | None) -> str | None:
-    text_upper = prompt.upper()
-
-    explicit = re.search(r"\b([A-Z][A-Z0-9&-]{1,14}\.(?:NS|BO))\b", text_upper)
-    if explicit:
-        return explicit.group(1)
-
-    best_name_match = None
-    for stock in known_stocks or []:
-        symbol = str(stock.get("symbol") or "").upper()
-        ticker = str(stock.get("ticker") or "").upper()
-        name = str(stock.get("name") or "").upper()
-        if symbol and re.search(rf"\b{re.escape(symbol)}\b", text_upper):
-            # Skip exchange/index words unless the user clearly means the company.
-            if symbol in _AMBIGUOUS_SYMBOLS and not re.search(
-                rf"\b{re.escape(symbol)}\b\s*(LTD|LIMITED|SHARE|SHARES|STOCK|EQUITY)", text_upper
-            ):
-                continue
-            return ticker or symbol
-        if name and len(name) >= 4 and name in text_upper:
-            best_name_match = ticker or symbol
-    return best_name_match
+# "Tata Motors" is two listed companies now, and people still say the one name.
+_TATA_MOTORS = re.compile(r"\btata ?motors\b(?!\s*(?:passenger|commercial|pv|cv)\b)", re.IGNORECASE)
+_TATA_MOTORS_NOTE = (
+    "Tata Motors split into two companies in October 2025. This is the passenger-vehicle one (TMPV); "
+    "the commercial-vehicle one is TMCV."
+)
 
 
 # ── Intent heuristics ────────────────────────────────────────────────────────
-_CROSS_PATTERNS = re.compile(
-    r"\b(all stocks|across|which stocks|what stocks|every stock|each stock|"
-    r"any stock|list of stocks|best stocks|top stocks|scan|universe|screen|"
-    r"rank|ranking|portfolio|basket|nifty stocks|nse stocks|us stocks)\b",
-    re.IGNORECASE,
-)
-_BACKTEST_PATTERNS = re.compile(
-    r"\b(backtest|back test|strategy|simulate|buy when|buy if|sell when|sell if|"
-    r"buy after|enter when|exit when|if i buy|if i bought|crossover|golden cross|"
-    r"death cross|rsi|macd|moving average|gap up|gap down|mean reversion|momentum|"
-    r"\d+\s*%)\b",
-    re.IGNORECASE,
-)
-_ROI_PATTERNS = re.compile(
-    r"\b(bought|purchased|holding|how much would|invested|profit|loss|roi|return on)\b",
-    re.IGNORECASE,
-)
-_TECHNICAL_PATTERNS = re.compile(
-    r"\b(support|resistance|overbought|oversold|current rsi|trend|indicator|"
-    r"how is .* doing|technical)\b",
-    re.IGNORECASE,
-)
 # Conceptual / explanatory phrasing ("what is RSI?", "explain the difference…").
 _EXPLAIN_PATTERNS = re.compile(
-    r"\b(explain|what\s+is|what\s+are|what'?s|whats|difference between|"
+    r"\b(explain|what\s+(?:is|are|does|do)|what'?s|whats|difference between|"
     r"why\s+(is|do|does|are|would)|how\s+do(es)?\b|define|meaning of|"
     r"tell me about|pros and cons)\b",
     re.IGNORECASE,
 )
-# Concrete, computable intent: an explicit backtest/scan verb or a tradeable rule.
-_ACTION_PATTERNS = re.compile(
-    r"\b(backtest|back test|simulate|scan|screen|rank|buy when|buy if|buy after|"
-    r"sell when|sell if|exit when|enter when|crosses?|golden cross|death cross|"
-    r"\d+\s*%|across all|every stock|all (nse|us)?\s*stocks)\b",
-    re.IGNORECASE,
-)
-# A recurring buy/sell RULE the user may want backtested and turned into a daily
-# alert. Needs an action verb AND a condition/threshold word somewhere after it.
-# Routed to the structured strategy engine (StrategyCard + "Enable daily alerts").
-_STRATEGY_PATTERNS = re.compile(
-    r"(?is)\b(buy|sell|enter|exit|go long|go short|alert me|notify me|daily alert|every day|each morning)\b"
-    r".*\b(when|if|below|above|under|over|cross|crosses|gap|rsi|vwap|sma|ema|percent|%|"
-    r"down|up|drop|drops|fall|falls|rise|rises|gain|gains|dip|dips)\b",
-)
-_STRATEGY_IDEA_PATTERNS = re.compile(
-    r"(?is)\b(buy|enter|ride|trade)\b.*\b(stock|stocks|names?)\b.*"
-    r"\b(jump|jumps|jumped|spike|spikes|spiked|surge|surges|surged|rally|bounce|recovery|recover)\b.*"
-    r"\b(weak|oversold|fallen|down|dip|dipped|loss|pullback|recently weak)\b|"
-    r"\b(recently weak|oversold|fallen|down|pullback)\b.*"
-    r"\b(jump|jumps|jumped|spike|spikes|spiked|surge|surges|surged|rally|bounce|recovery|recover)\b.*"
-    r"\b(safety net|stop loss|stop-loss|limit losses|risk)\b",
-)
-
-
-def _is_recovery_strategy_idea(prompt: str) -> bool:
-    """Detect natural-language recovery strategy ideas and route them to data.
-
-    This catches prompts like "buy a stock that jumps after being weak, with a
-    safety net" so the app runs a scan instead of asking the user to rephrase.
-    """
-    clean = (prompt or "").lower()
-    has_entry = re.search(r"\b(buy|enter|ride|trade)\b", clean)
-    has_stock = re.search(r"\b(stock|stocks|names?|shares?)\b", clean)
-    has_jump = re.search(
-        r"\b(jump|jumps|jumped|spike|spikes|spiked|surge|surges|surged|rally|bounce|recovery|recover)\b",
-        clean,
-    )
-    has_weak = re.search(r"\b(weak|oversold|fallen|down|dip|dipped|loss|pullback|recently weak)\b", clean)
-    has_risk = re.search(r"\b(safety net|stop loss|stop-loss|limit losses|risk)\b", clean)
-    return bool(has_entry and has_stock and has_jump and has_weak and has_risk)
-
-
+# A list is wanted, also where the question opens like one for an explanation.
+_LIST_PATTERNS = re.compile(r"\b(scan|screen|rank|across all|every stock|all (nse|us)?\s*stocks|\d+\s*%)", re.IGNORECASE)
 # Market-data lookups: biggest movers / gainers / losers / circuit hits for a
 # day. Answered by computing daily moves across the universe from our data.
 # Kept deliberately broad ("user can ask anything") -- explicit ranking nouns,
@@ -305,6 +186,8 @@ _MOVERS_PATTERNS = re.compile(
     r"top gainers?|top losers?|biggest gainers?|biggest losers?|top movers?|biggest movers?|"
     r"most active|best performers?|worst performers?|best performing|worst performing|"
     r"gainers?|losers?|movers?|"
+    r"(?:biggest|largest|sharpest|steepest|top) (?:rises?|gains?|jumps?|falls?|drops?|declines?|moves?)|"
+    r"(?:rose|risen|gained|jumped|fell|fallen|dropped) most|"
     r"gained the most|rose the most|went up the most|up the most|"
     r"fell the most|dropped the most|went down the most|down the most|declined the most|"
     r"surged?|soared?|rallied|rally|rallies|jumped|spiked|skyrocketed|"
@@ -317,10 +200,11 @@ _SCREEN_PATTERNS = re.compile(
     r"find|show|which|what are|list|screen|scan|rank|filter|shortlist|"
     r"best stocks|stocks to invest|consider|opportunities|hidden gems|multibaggers?|"
     r"undervalued|overvalued|quality stocks|buffett|peter lynch|boring businesses|moats?|"
+    r"cheap|cheapest|low[-\s]?debt|(?:stocks|shares|companies|banks|names) (?:with|that|whose|below|above|under|near|trading)|"
     r"roce|roe|return on equity|return on capital|debt[-\s]?to[-\s]?equity|zero debt|debt[-\s]?free|"
     r"pe ratio|p\/e|below book|book value|cash flows?|operating margins?|profit growth|"
     r"revenue growth|earnings growth|dividend yield|52[-\s]?week highs?|breakout|"
-    r"momentum|rising volumes?|outperformed|small[-\s]?cap|mid[-\s]?cap|market caps?|"
+    r"momentum|rising volumes?|outperformed|(?:small|mid|large)[-\s]?caps?|market caps?|by sector|"
     r"banking|defense|defence|renewable|railway|manufacturing|china\+1|sector"
     r")\b",
     re.IGNORECASE,
@@ -342,43 +226,20 @@ _UNIVERSE_WORDS = re.compile(
 
 
 def _classify(prompt: str, ticker: str | None) -> str:
-    explain = _EXPLAIN_PATTERNS.search(prompt)
-    action = _ACTION_PATTERNS.search(prompt)
-    cross = _CROSS_PATTERNS.search(prompt)
-    backtest_kw = _BACKTEST_PATTERNS.search(prompt)
+    """What kind of answer a question wants, once it is clear that it tests no rule."""
+    # One share's price on a day, its indicators, or what a purchase is worth now.
+    looked_up = kind_of(prompt) if ticker else None
+    if looked_up:
+        return looked_up
+
     movers = _MOVERS_PATTERNS.search(prompt)
     screen = _SCREEN_PATTERNS.search(prompt) or _SCREEN_COMPARISON_PATTERNS.search(prompt)
 
-    # Conceptual questions are answered directly, unless they also describe a
-    # concrete rule or explicitly ask to backtest/scan something.
-    if explain and not action:
+    # Conceptual questions are answered directly.
+    if _EXPLAIN_PATTERNS.search(prompt) and not _LIST_PATTERNS.search(prompt):
         return "GENERAL"
 
-    if not ticker and _is_recovery_strategy_idea(prompt):
-        return "CROSS_SCAN"
-
-    # A market-wide buy/sell rule (no specific ticker) => structured strategy that
-    # can be backtested and offered as a recurring daily alert.
-    if not ticker and _STRATEGY_PATTERNS.search(prompt):
-        return "STRATEGY"
-
-    # Cross-universe backtest/scan: a strategy framed against many stocks.
-    if cross and (action or backtest_kw):
-        if ticker and not re.search(
-            r"\b(all|across|every|each|universe|scan|rank|screen)\b", prompt, re.IGNORECASE
-        ):
-            return "BACKTEST"
-        return "CROSS_SCAN"
-
-    # An explicit, concrete strategy or backtest request.
-    if action or (
-        backtest_kw and re.search(r"\b(buy|sell|enter|exit|cross|backtest|simulate|strateg)\b", prompt, re.IGNORECASE)
-    ):
-        return "BACKTEST" if ticker else "CROSS_SCAN"
-
-    # Market-data lookup: biggest movers / circuit / gainers / losers across the
-    # market. Keep this below explicit backtests so "backtest the top mover" does
-    # not loop back into the movers answer.
+    # Market-data lookup: biggest movers / circuit / gainers / losers across the market.
     if movers and (not ticker or _UNIVERSE_WORDS.search(prompt)):
         return "MOVERS"
 
@@ -388,67 +249,21 @@ def _classify(prompt: str, ticker: str | None) -> str:
     if screen and (not ticker or _UNIVERSE_WORDS.search(prompt) or re.search(r"\b(stocks?|companies|sector)\b", prompt, re.IGNORECASE)):
         return "SCREENER"
 
-    # Single-stock reads only when the user actually asks about price/indicators.
-    if ticker and _ROI_PATTERNS.search(prompt):
-        return "ROI"
-    if ticker and _TECHNICAL_PATTERNS.search(prompt):
-        return "TECHNICAL"
-
     # Everything else is handled like a general assistant by the LLM.
     return "GENERAL"
 
 
-_FOLLOWUP_SAME_IDEA = re.compile(
-    r"\b(same idea|same strategy|this strategy|that strategy|the strategy|it across|across all|all nse stocks)\b",
-    re.IGNORECASE,
-)
-
-
-def _expand_strategy_followup(prompt: str, history: list[dict[str, Any]] | None) -> str:
-    clean = prompt.strip()
-    if not _FOLLOWUP_SAME_IDEA.search(clean):
-        return clean
-    if re.search(r"\b(if i buy|buy when|buy after|sell when|sell on|rsi|macd|gap|moving average|\d+\s*%)\b", clean, re.IGNORECASE):
-        return clean
-    for turn in reversed(history or []):
-        if turn.get("role") != "user":
-            continue
-        prior = str(turn.get("content") or "").strip()
-        if not prior or prior.lower() == clean.lower():
-            continue
-        if _BACKTEST_PATTERNS.search(prior) or re.search(r"\b(if i buy|buy when|buy after|sell when|sell on)\b", prior, re.IGNORECASE):
-            if _CROSS_PATTERNS.search(clean) or re.search(r"\b(all|across|nse|stocks|scan)\b", clean, re.IGNORECASE):
-                return f"Scan all NSE stocks for this strategy: {prior}"
-            return f"{clean}. Use this previous strategy: {prior}"
-    return clean
-
-
 # ── Helpers ──────────────────────────────────────────────────────────────────
-def _buy_and_hold_pct(df: pd.DataFrame) -> float:
-    if df is None or len(df) < 2:
-        return 0.0
-    first = float(df.iloc[0]["close"])
-    last = float(df.iloc[-1]["close"])
-    return ((last - first) / first * 100) if first > 0 else 0.0
-
-
-def _window_label(df: pd.DataFrame) -> str:
-    try:
-        start = pd.to_datetime(df.iloc[0]["date"]).date()
-        end = pd.to_datetime(df.iloc[-1]["date"]).date()
-        return f"{start} to {end} ({len(df)} trading days)"
-    except Exception:
-        return f"{len(df)} trading days"
-
-
 def _narrate(
     data_section: str,
     user_prompt: str,
     fallback: str,
-    system_prompt: str = ANALYST_SYSTEM_PROMPT,
+    system_prompt: str = NUMBERS_SYSTEM_PROMPT,
     history: list[dict[str, Any]] | None = None,
+    exact: bool = False,
 ) -> tuple[str, str]:
-    """Return (answer_text, model_used). Falls back to deterministic text.
+    """Return (answer_text, model_used). Falls back to deterministic text, with
+    `exact` also when the model keeps using numbers that it was not given.
 
     The user's real question is sent as the user turn so the model replies to it
     directly. The computed numbers are supplied as private context in a system
@@ -477,95 +292,34 @@ def _narrate(
             messages.append({"role": role, "content": content[:4000]})
     messages.append({"role": "user", "content": user_prompt})
     try:
-        result = llm_client.chat(messages, temperature=0.35, max_tokens=900)
-        return llm_client.plain_dashes(result["text"]), result["model"]
+        for _ in range(2):
+            result = llm_client.chat(messages, temperature=0.35, max_tokens=900)
+            invented = _not_in(result["text"], f"{data_section} {user_prompt}") if exact else []
+            if not invented:
+                return llm_client.plain_dashes(result["text"]), result["model"]
+            messages += [{"role": "assistant", "content": result["text"]}, {"role": "user", "content": f"These numbers were not given to you: {', '.join(invented)}. Write the answer again with only the numbers you have, in digits."}]
+        print(f"[AskAI] an answer was put in fixed words: the model made up {invented}")
     except Exception as exc:  # noqa: BLE001
         print(f"[AskAI] narration failed: {exc}")
-        return fallback, "local"
+    return fallback, "local"
 
 
-# ── Strategy translation (once) + reuse across stocks ─────────────────────────
-def _translate_once(prompt: str) -> dict[str, Any]:
-    clean = prompt.lower()
-    if _is_recovery_strategy_idea(prompt):
-        return {
-            "buy_expr": (
-                "(df['week_return'].shift(1) < -5.0) & "
-                "(df['day_return'] > 5.0) & "
-                "(df['RSI_14'] > 30)"
-            ),
-            "sell_expr": "(df['close'] < df['EMA_20']) | (df['RSI_14'] > 70)",
-            "mode": "crossover",
-        }
-    week_drop = re.search(r"(?:falls?|drops?|down)\s+(\d+(?:\.\d+)?)\s*%\s+in\s+a\s+week", clean)
-    delay = re.search(r"(\d+)\s+days?\s+after", clean)
-    bounce = re.search(r"(\d+(?:\.\d+)?)\s*%\s+bounce", clean)
-    if week_drop and bounce:
-        return {
-            "buy_expr": f"df['week_return'].shift({int(delay.group(1)) if delay else 0}) < -{float(week_drop.group(1))}",
-            "sell_expr": f"df['week_return'] > {float(bounce.group(1))}",
-            "mode": "crossover",
-        }
-    strategy = _rule_engine_fallback(prompt)
-    if strategy:
-        return strategy
-    try:
-        return translate_strategy(prompt)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[AskAI] translate fallback: {exc}")
-        return {"buy_expr": "df['RSI_14'] < 35", "sell_expr": "df['RSI_14'] > 65", "mode": "crossover"}
+def _not_in(answer: str, facts: str) -> list[str]:
+    """The numbers of an answer that the facts do not hold, not even rounded."""
+    known = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", facts.replace(",", ""))]
+    made_up = [
+        said
+        for said in re.findall(r"\d+(?:\.\d+)?", answer.replace(",", ""))
+        if not any(abs(number - float(said)) <= 0.51 * 10 ** -len(said.partition(".")[2]) for number in known)
+    ]
+    # Spelled out, a number cannot be checked, and nobody reads it with pleasure.
+    return made_up + re.findall(r"\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:-\w+)?\b(?= (?:per ?cent|point|of|trades))", answer.lower())
 
 
-def _simulate(df: pd.DataFrame, strategy: dict[str, Any]) -> tuple[dict | None, list, dict | None]:
-    buy_expr = strategy.get("buy_expr", "")
-    sell_expr = strategy.get("sell_expr", "")
-    prepared = _prepare_df(df, only=columns_used(buy_expr, sell_expr))
-    if not columns_used(buy_expr, sell_expr) <= set(prepared.columns):
-        prepared = _prepare_df(df)  # a column the parser didn't recognise; build them all
-    mode = strategy.get("mode", "crossover")
-    try:
-        if mode == "stop_loss":
-            trades, open_trade = _run_stop_loss(
-                prepared, buy_expr, strategy.get("stop_pct") or 10,
-                strategy.get("trailing", False), strategy.get("take_profit_pct"),
-            )
-        elif mode == "target_exit":
-            trades, open_trade = _run_target_exit(
-                prepared, buy_expr, strategy.get("target_pct") or 0, strategy.get("target_direction", "up")
-            )
-        elif mode == "crossover":
-            trades, open_trade = _run_crossover(prepared, buy_expr, sell_expr)
-        else:
-            trades, open_trade = _run_simple(prepared, buy_expr)
-    except Exception:
-        trades, open_trade = _run_simple(prepared, buy_expr)
-    return _summary(trades), trades, open_trade
+def _reply(answer: str, mode: str, model_used: str = "local", **more: Any) -> dict[str, Any]:
+    return {"answer": answer, "mode": mode, "success": True, "model_used": model_used, "target_stock": None, "backtest": None, "scan": None, "suggestions": [], **more}
 
 
-def _strategy_alert_payload(prompt: str) -> dict[str, Any] | None:
-    try:
-        from app.services.strategy_engine import DISCLAIMER, backtest_nl_strategy
-
-        result = backtest_nl_strategy(prompt, time_budget_sec=_ALERT_CHECK_BUDGET_SEC)
-        return {
-            "strategy_json": result.get("strategy_json"),
-            "strategy_alert": {
-                "alertable": bool(result.get("alertable")),
-                "quality": result.get("quality"),
-                "stats": result.get("stats"),
-                "out_of_sample": result.get("out_of_sample"),
-                "recent_signals": result.get("recent_signals") or [],
-                "disclaimer": DISCLAIMER,
-                "cta": "Save as daily alert" if result.get("alertable") else None,
-            },
-            "disclaimer": DISCLAIMER,
-        }
-    except Exception as exc:  # noqa: BLE001
-        print(f"[AskAI] strategy alert payload skipped: {exc}")
-        return None
-
-
-# ── Mode: single-stock backtest ───────────────────────────────────────────────
 def _company_name(ticker: str | None, known_stocks: list[dict[str, Any]] | None) -> str | None:
     t = (ticker or "").upper()
     bare = t.replace(".NS", "").replace(".BO", "")
@@ -573,269 +327,171 @@ def _company_name(ticker: str | None, known_stocks: list[dict[str, Any]] | None)
         if str(stock.get("ticker") or "").upper() == t or str(stock.get("symbol") or "").upper() == bare:
             name = str(stock.get("name") or "").strip()
             return name or None
-    return None
+    return index_name(t)
 
 
-def _single_backtest(
-    prompt: str,
-    ticker: str,
-    history: list[dict[str, Any]] | None = None,
-    known_stocks: list[dict[str, Any]] | None = None,
+def _short(ticker: str) -> str:
+    """The share's code, or what people call the index."""
+    return INDICES[ticker][0].removesuffix(" 50") if ticker in INDICES else ticker.split(".")[0]
+
+
+# ── Mode: a trading rule, tested on past prices ──────────────────────────────
+_TRADES_SHOWN, _ROWS_SHOWN = 12, 15
+
+
+def _days_needed(rule: dict[str, Any]) -> int:
+    """How far back the prices must go: five years, or more where the question asks for more."""
+    over, this_year = rule.get("over") or {}, dt.date.today().year
+    years = over.get("years") or this_year + 1 - (over.get("since") or over.get("year") or this_year)
+    return max(FIVE_YEARS, years * 365)
+
+
+def _test_answer(asked: Asked, prompt: str, history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]]) -> dict[str, Any]:
+    """The rule that a question describes, run on past prices. NoRule when it holds none."""
+    if asked.watch:
+        return _watched_answer(asked, stocks)
+    rule, ticker = asked.rule(stocks), asked.ticker
+    if asked.best:
+        best = _scan(rule, asked, stocks)["rows"]
+        ticker = best[0]["ticker"] if best else None
+    if ticker:
+        return _one_share_answer(rule, ticker, asked, prompt, history, stocks)
+    return _scan_answer(rule, asked, stocks)
+
+
+_WHICH_TRADES = re.compile(r"\b(?:which|what|show|list)\b[^.?!]{0,30}\btrades?\b[^.?!]{0,20}\b(lost|worst|made|won|best)\b|^(?:the )?(?:five |5 )?(?:best|worst|biggest) trades?\b", re.IGNORECASE)
+
+
+_CALLED_A_LOSS = re.compile(r"\b(?:los[et]|losing|loss|lost|fail\w*)\b", re.IGNORECASE)
+
+
+def _one_share_answer(
+    rule: dict[str, Any], ticker: str, asked: Asked, prompt: str, history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    df = get_rescaled_history(ticker, days=1825)
-    if df is None or len(df) < 30:
-        raise ValueError(f"Not enough price history for {ticker}.")
-    result = run_custom_backtest(df.copy(), prompt)
-    if result.get("error"):
-        raise ValueError(result["error"])
-
-    ordered = df.sort_values("date")
-    buy_hold = _buy_and_hold_pct(ordered)
-    summary = result.get("summary") or {}
-    window = _window_label(ordered)
-    name = _company_name(ticker, known_stocks)
-    stock_label = f"{ticker} ({name})" if name else ticker
-
-    data_lines = [
-        f"This backtest was run on exactly ONE stock: {stock_label}. The ticker comes from the user's own "
-        f"request. Open your answer by naming the stock — make clear that {ticker} is the ticker"
-        + (f" for {name}" if name else "")
-        + " — and state the exact entry and exit rule that was actually tested (below), so the reader knows "
-        "precisely what was simulated and on which stock.",
-        f"Stock: {stock_label}",
-        f"Window: {window}",
-        f"Strategy rules: BUY when `{result.get('buy_expr')}`, SELL when `{result.get('sell_expr')}` (mode: {result.get('mode')})",
-        f"Buy-and-hold return over the same window: {round(buy_hold, 2)}%",
-    ]
-    if summary:
-        data_lines += [
-            f"Closed trades: {summary.get('total_trades')}",
-            f"Win rate: {summary.get('win_rate')}%",
-            f"Total compounded return: {summary.get('total_return_pct')}%",
-            f"Average return per trade: {summary.get('avg_return_per_trade_pct')}%",
-            f"Average win: {summary.get('avg_win_pct')}% | Average loss: {summary.get('avg_loss_pct')}%",
-            f"Risk/reward ratio: {summary.get('risk_reward_ratio')} | Profit factor: {summary.get('profit_factor')}",
-            f"Max drawdown: {summary.get('max_drawdown_pct')}% | Avg holding days: {summary.get('avg_holding_days')}",
-            f"Best trade: {summary.get('best_trade_pct')}% | Worst trade: {summary.get('worst_trade_pct')}%",
-            f"Strategy alpha vs buy-and-hold: {round((summary.get('total_return_pct') or 0) - buy_hold, 2)}%",
-        ]
+    prices = prices_for_a_test(ticker, _days_needed(rule))
+    if prices is None or len(prices) < 60:
+        name = _company_name(ticker, stocks) or _short(ticker)
+        return _reply(f"There are not enough past prices of {name} to test a rule on.", "general", target_stock=ticker, suggestions=["Test this rule on all NSE shares"])
+    cost, words = costs_of(ticker, rule), rule_in_words(rule)
+    tested = run_rule(prices, rule, cost)
+    name, symbol, shown, model_used = _company_name(ticker, stocks) or _short(ticker), _short(ticker), None, "local"
+    extremes = _WHICH_TRADES.search(prompt) if asked.about else None
+    if extremes:
+        answer = rule_report.best_or_worst(name, tested, worst=bool(re.match(r"lo|wors|bad|big+est lo", extremes[1], re.IGNORECASE)))
+    elif asked.about:  # The result stands above already. The question is about it.
+        numbers = rule_report.facts(name, words, tested)
+        if _CALLED_A_LOSS.search(prompt) and (tested["summary"] or {}).get("total_return_pct", 0) > 0:
+            numbers += "\nThe question speaks of a loss, but the rule made money after costs. Say that first, with the number, and then compare it with just holding."
+        answer, model_used = _narrate(numbers, prompt, rule_report.on_one_share(name, tested), history=history, exact=True)
     else:
-        data_lines.append("No closed trades were triggered by this strategy on this stock.")
-
-    fallback = result.get("analysis_text") or "Backtest completed."
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        alert_future = pool.submit(_strategy_alert_payload, prompt)
-        answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, history=history)
-        alert_payload = alert_future.result()
-
-    result["buy_and_hold_return_pct"] = round(buy_hold, 2)
-    if summary:
-        result["alpha_vs_buy_hold_pct"] = round((summary.get("total_return_pct") or 0) - buy_hold, 2)
-
-    response = {
-        "answer": answer,
-        "mode": "single_backtest",
-        "success": True,
-        "model_used": model_used,
-        "target_stock": ticker,
-        "backtest": result,
-        "scan": None,
-        "suggestions": [
-            f"Compare this against buy-and-hold on {ticker}",
-            f"Test this strategy across all NSE stocks: {prompt}",
-            "Add a stop-loss and re-run",
-        ],
-    }
-    if alert_payload:
-        response.update(alert_payload)
-    return response
-
-
-def _needs_rule_answer(prompt: str) -> dict[str, Any]:
-    """A backtest request that names no actual rule ("backtest a strategy")."""
-    return {
-        "answer": (
-            "Happy to run a backtest. Tell me the stock and the rule, for example: "
-            "\"Backtest: buy RELIANCE when RSI crosses below 30, sell when it crosses 70\" or "
-            "\"Backtest buying TCS when the 50-day average crosses above the 200-day average\"."
-        ),
-        "mode": "general",
-        "success": True,
-        "model_used": "local",
-        "target_stock": None,
-        "backtest": None,
-        "scan": None,
-        "suggestions": [
-            "Backtest: buy RELIANCE when RSI crosses below 30, sell when it crosses 70",
-            "Backtest buying TCS when the 50-day average crosses above the 200-day average",
-            "Which NSE stocks do best with a golden cross strategy?",
-        ],
-    }
-
-
-# ── Mode: cross-stock scan ─────────────────────────────────────────────────────
-def _pick_universe(prompt: str, known_stocks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    stocks = known_stocks or []
-    lower = prompt.lower()
-    if re.search(r"\b(us|usa|nasdaq|nyse|america|american)\b", lower):
-        pool = [s for s in stocks if str(s.get("exchange")) in {"NASDAQ", "NYSE"}]
-    else:
-        pool = [s for s in stocks if str(s.get("exchange")) == "NSE"]
-    if not pool:
-        pool = stocks
-    # Rank before truncating. Slicing the raw catalog took whatever order the
-    # frontend happened to ship; ranking by market cap makes "top N" mean the
-    # N largest companies, which is what a market-wide question is really about.
-    return rank_by_market_cap(pool)[:SCAN_LIMIT]
-
-
-def _scan_one(stock: dict[str, Any], strategy: dict[str, Any]) -> dict[str, Any] | None:
-    ticker = str(stock.get("ticker") or "")
-    if not ticker:
-        return None
-    try:
-        df = get_rescaled_history(ticker, days=1825, allow_stale=True)
-        if df is None or len(df) < 60:
-            return None
-        summary, trades, _ = _simulate(df, strategy)
-        buy_hold = _buy_and_hold_pct(df.sort_values("date"))
-        total_return = summary.get("total_return_pct", 0) if summary else 0
-        return {
-            "ticker": ticker,
-            "symbol": stock.get("symbol"),
-            "name": stock.get("name"),
-            "total_trades": summary.get("total_trades", 0) if summary else 0,
-            "win_rate": summary.get("win_rate", 0) if summary else 0,
-            "total_return_pct": total_return,
-            "avg_return_per_trade_pct": summary.get("avg_return_per_trade_pct", 0) if summary else 0,
-            "max_drawdown_pct": summary.get("max_drawdown_pct", 0) if summary else 0,
-            "buy_hold_pct": round(buy_hold, 2),
-            "alpha_pct": round((total_return or 0) - buy_hold, 2),
+        before = _before_the_change(asked, rule, stocks)
+        answer = rule_report.on_one_share(name, tested, run_rule(prices, before, cost) if before else None)
+        numbers = tested["summary"]
+        shown = {
+            **tested,
+            "name": name,
+            "trades": tested["trades"][-_TRADES_SHOWN:],
+            "rule": words,
+            "assumed_exit": bool(rule.get("assumed_exit")),
+            "alpha_vs_buy_hold_pct": round(numbers["total_return_pct"] - tested["buy_and_hold_return_pct"], 2) if numbers else None,
         }
-    except Exception as exc:  # noqa: BLE001
-        print(f"[AskAI] scan failed for {ticker}: {exc}")
-        return None
-
-
-def _cross_scan(
-    prompt: str,
-    known_stocks: list[dict[str, Any]] | None,
-    history: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    # Scan the precomputed snapshot universe (the full NSE list, ordered by
-    # liquidity); fall back to the catalog head only when the snapshot is absent.
-    universe = _snapshot_candidate_stocks(prompt, known_stocks, SCAN_LIMIT) or _pick_universe(prompt, known_stocks)
-    if not universe:
-        raise ValueError("No stocks available to scan.")
-    total_universe = len(universe)
-    strategy = _translate_once(prompt)
-    if not str(strategy.get("buy_expr") or "").strip():
-        return _needs_rule_answer(prompt)
-
-    # Run all stocks concurrently but stop accepting new results once the wall-clock
-    # budget is hit, so a full-universe scan never hangs the request. Unfinished
-    # work is cancelled rather than awaited.
-    rows: list[dict[str, Any]] = []
-    attempted = 0
-    deadline = time.time() + _SCAN_BUDGET_SEC
-    executor = ThreadPoolExecutor(max_workers=_SCAN_WORKERS)
-    try:
-        futures = [executor.submit(_scan_one, stock, strategy) for stock in universe]
-        # The timeout makes the budget a hard stop: before, the loop only
-        # checked the clock when a stock finished, so a stalled fetch held the
-        # request open for minutes.
-        try:
-            for future in as_completed(futures, timeout=_SCAN_BUDGET_SEC):
-                attempted += 1
-                row = future.result()
-                if row is not None:
-                    rows.append(row)
-                if time.time() > deadline:
-                    break
-        except FuturesTimeout:
-            pass
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-    partial = attempted < total_universe
-    traded = [r for r in rows if r["total_trades"] > 0]
-    traded.sort(key=lambda r: r["total_return_pct"], reverse=True)
-
-    scanned = attempted
-    avg_win = round(float(np.mean([r["win_rate"] for r in traded])), 2) if traded else 0.0
-    avg_return = round(float(np.mean([r["total_return_pct"] for r in traded])), 2) if traded else 0.0
-    beat_bh = sum(1 for r in traded if r["alpha_pct"] > 0)
-    profitable = sum(1 for r in traded if r["total_return_pct"] > 0)
-
-    top = traded[:8]
-    bottom = traded[-5:][::-1] if len(traded) > 8 else []
-
-    def _fmt(rows_subset: list[dict[str, Any]]) -> str:
-        return "\n".join(
-            f"  - {r['symbol'] or r['ticker']}: return {r['total_return_pct']}%, "
-            f"win rate {r['win_rate']}%, trades {r['total_trades']}, "
-            f"buy-hold {r['buy_hold_pct']}%, alpha {r['alpha_pct']}%"
-            for r in rows_subset
-        )
-
-    # Say what was actually covered. The scan pool is the top SCAN_LIMIT stocks
-    # by market cap, so "full universe" would overstate it — the honest phrasing
-    # is "the largest N", and a reader can then judge the result themselves.
-    coverage_line = (
-        f"Universe scanned: {scanned} of the {total_universe} largest NSE stocks by market cap"
-        + (" (stopped at the time budget; ask again to continue)" if partial else "")
-        + f"; {len(traded)} produced at least one trade."
-    )
-    data_lines = [
-        f"Strategy rules: BUY `{strategy.get('buy_expr')}`, SELL `{strategy.get('sell_expr')}` (mode: {strategy.get('mode')})",
-        coverage_line,
-        f"Across stocks that traded: {profitable} were net profitable, {beat_bh} beat their own buy-and-hold.",
-        f"Average win rate: {avg_win}% | Average total return: {avg_return}%",
-        "Top performers:",
-        _fmt(top) or "  (none)",
-    ]
-    if bottom:
-        data_lines += ["Worst performers:", _fmt(bottom)]
-
-    fallback = (
-        f"Scanned {scanned} of the {total_universe} largest NSE stocks. {len(traded)} traded, {profitable} were profitable, "
-        f"and {beat_bh} beat buy-and-hold. Average win rate {avg_win}%, average return {avg_return}%."
-    )
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        alert_future = pool.submit(_strategy_alert_payload, prompt)
-        answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, history=history)
-        alert_payload = alert_future.result()
-
-    response = {
-        "answer": answer,
-        "mode": "cross_scan",
-        "success": True,
-        "model_used": model_used,
-        "target_stock": None,
-        "backtest": None,
-        "scan": {
-            "buy_expr": strategy.get("buy_expr"),
-            "sell_expr": strategy.get("sell_expr"),
-            "mode": strategy.get("mode"),
-            "scanned": scanned,
-            "universe": total_universe,
-            "partial": partial,
-            "traded": len(traded),
-            "profitable": profitable,
-            "beat_buy_hold": beat_bh,
-            "avg_win_rate": avg_win,
-            "avg_total_return_pct": avg_return,
-            "rows": traded[:25],
-        },
-        "suggestions": [
-            "Show me the single best stock for this strategy in detail",
-            "How would transaction costs change these results?",
-            "Compare this to a simple buy-and-hold portfolio",
+    return _reply(
+        answer,
+        "single_backtest",
+        model_used,
+        target_stock=None if ticker in INDICES else ticker,
+        backtest=shown,
+        suggestions=[
+            "Test this rule on all NSE shares",
+            "Hold for 10 days instead" if rule.get("stop_pct") else "Add an 8% stop-loss to this rule",
+            "Why did it lose?" if not asked.about and (tested["summary"] or {}).get("total_return_pct", 0) < 0 else f"How has {symbol} done over the last year?",
         ],
-    }
-    if alert_payload:
-        response.update(alert_payload)
-    return response
+    )
+
+
+def _before_the_change(asked: Asked, rule: dict[str, Any], stocks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The rule before the latest change to it, over the same time. None when nothing in it changed."""
+    if len(asked.texts) < 2:
+        return None
+    before = asked._replace(texts=asked.texts[:-1]).rule(stocks)
+    same_time = before.get("over") == rule.get("over")
+    return before if same_time and any(before.get(name) != rule.get(name) for name in {*before, *rule} - {"words", "assumed_exit"}) else None
+
+
+def _scan(rule: dict[str, Any], asked: Asked, stocks: list[dict[str, Any]], *, known_only: bool = False) -> dict[str, Any] | None:
+    """The rule on the largest companies, or on those that the question limits itself to.
+    `known_only`: nothing is worked out for it. None where a result is missing."""
+    if asked.listed:
+        shares, kind = _shares_listed(asked.listed, stocks), "shares of that list"
+    elif _detect_group(" ".join(asked.texts)) == "US":
+        shares, kind = _group_universe("US", stocks)[:SCAN_LIMIT], "US shares"
+    else:
+        shares, kind = shares_that_fit(_snapshot_rows_for_group("NSE"), asked.shares(), SCAN_LIMIT), shares_in_words(asked.shares())
+        shares = shares or ([] if kind else _group_universe("NSE", stocks)[:SCAN_LIMIT])
+    if not shares:
+        raise NoRule(f"I know no {kind or 'shares'} to test that on.")
+    found = scan_rule(rule, shares, 0 if known_only else _SCAN_BUDGET_SEC)
+    if known_only and found["partial"]:
+        return None
+    return {**found, "shares": f"{'the ' if asked.listed else ''}{len(shares)} {kind}" if kind else f"the {len(shares)} largest NSE companies", "listed": bool(asked.listed)}
+
+
+def _scan_answer(rule: dict[str, Any], asked: Asked, stocks: list[dict[str, Any]]) -> dict[str, Any]:
+    found, before = _scan(rule, asked, stocks), _before_the_change(asked, rule, stocks)
+    return _reply(
+        rule_report.on_many_shares(found, _scan(before, asked, stocks, known_only=True) if before else None),
+        "cross_scan",
+        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": rule_in_words(rule), "assumed_exit": bool(rule.get("assumed_exit"))},
+        suggestions=[
+            "Show me the best share for this rule in detail",
+            "Hold for 10 days instead" if rule.get("stop_pct") else "Add an 8% stop-loss to this rule",
+            "Email me when this rule fires",
+        ],
+    )
+
+
+def _watched_answer(asked: Asked, stocks: list[dict[str, Any]]) -> dict[str, Any]:
+    """A rule for the daily emails: tested first, and offered for saving when it did well enough."""
+    texts = list(asked.texts)
+    if any(find_share(text, stocks) for text in texts):
+        texts.append("Check the rule on every NSE share, not only on the one named above.")
+    try:
+        spec = strategy_engine.translate_strategy("\n".join(texts))
+    except ValueError as why:
+        return _reply(str(why), "general", suggestions=["Email me when a large company falls 5% in a day", "Email me when a large company crosses above its 200-day average"])
+    universe, out = spec["universe"], spec["exit"]
+    shares = shares_that_fit(_snapshot_rows_for_group("NSE"), universe, SCAN_LIMIT)
+    if not shares:
+        raise NoRule("I know no shares of that kind.")
+    kind = shares_in_words(universe)
+    found = {**scan_rule(strategy_engine.as_rule(spec), shares, _SCAN_BUDGET_SEC), "shares": f"{len(shares)} {kind}" if kind else f"the {len(shares)} largest NSE companies"}
+    alertable, reason = worth_watching(found)
+    words = strategy_engine.strategy_in_words(spec)
+    return _reply(
+        rule_report.on_many_shares(found),
+        "strategy",
+        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": words, "assumed_exit": out["assumed"]},
+        strategy_json=spec,
+        strategy_alert={"alertable": alertable, "quality": {"alertable": alertable, "reason": reason}, "rule": words, "disclaimer": strategy_engine.DISCLAIMER},
+        disclaimer=strategy_engine.DISCLAIMER,
+        suggestions=[
+            "Tighten the stop to 8% and test again" if (out["stop_pct"] or 100) > 8 else "Hold for 10 days instead",
+            "Hold for 10 days instead" if out["target_pct"] else "Add a 10% profit target",
+            "Try it only on banks" if kind else "Try it only on large companies",
+        ],
+    )
+
+
+def _needs_rule_answer(why: str, ticker: str | None) -> dict[str, Any]:
+    """A wish for a test that names no rule ("backtest a strategy"), or one that cannot be tested."""
+    symbol = ticker.split(".")[0] if ticker else "TCS"
+    example = f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70"
+    return _reply(
+        f'{why or "I need to know what starts the buying and what ends it."} You could ask for example: "{example}".',
+        "general",
+        target_stock=ticker,
+        suggestions=[example, f"Buy {symbol} after it falls 5% in a week and hold for 10 days", "Which NSE stocks do best with a golden cross strategy?"],
+    )
 
 
 # ── Known-universe cache (so movers see EVERY stock, not a truncated head) ─────
@@ -926,19 +582,40 @@ def _group_universe(group: str, fallback: list[dict[str, Any]] | None = None) ->
     return pool or stocks
 
 
-def _ticker_lookup(stocks: list[dict[str, Any]] | None) -> dict[str, str]:
-    lookup: dict[str, str] = {}
-    for stock in stocks or []:
-        ticker = str(stock.get("ticker") or "").upper()
-        symbol = str(stock.get("symbol") or "").upper()
-        name = str(stock.get("name") or "").upper()
-        if ticker:
-            lookup[ticker] = ticker
-        if symbol and ticker:
-            lookup[symbol] = ticker
-        if name and ticker:
-            lookup[name] = ticker
-    return lookup
+# "What is its P/E?", "And that company's debt?" and "Did it fall today?" are about the share of the turn before.
+_THAT_SHARE = re.compile(r"\bits\b(?!\s+own\b)|\b(?:this|that|the|same) (?:share|stock|company)\b", re.IGNORECASE)
+_IT = re.compile(
+    r"^(?:(?:and|but|so|ok(?:ay)?|then)[, ]+)?"
+    r"(?:is|has|did|does|was|will|would|should|can|how (?:has|did|does|is|was)|why (?:did|is|has|does))\b[^?.]{0,30}\bit\b"
+    r"(?! (?:a |the )?(?:good|bad|right|best) time| (?:possible|true|legal|necessary|normal|better|matter|make sense)\b)",
+    re.IGNORECASE,
+)
+_COMPARES = re.compile(r"\b(?:compar(?:e[ds]?|ison)|versus|vs|than|against|better|cheaper|dearer)\b", re.IGNORECASE)
+_ABOUT_MANY = re.compile(r"\b(?:stocks|companies|banks|sectors?|markets?|nifty|sensex|funds?|strateg(?:y|ies)|rule)\b", re.IGNORECASE)
+_FIRST_OF_THE_LIST = re.compile(
+    r"\b(?:top mover|top gainer|top loser|first (?:stock|share|one|company)|best stock|the top (?:one|stock|share|company))\b", re.IGNORECASE
+)
+
+
+_ITS_TARGET = re.compile(r"\b(?:the|its|and|your)\b[^.?!]{0,12}\b(?:targets?|stop[- ]?loss)\b", re.IGNORECASE)
+# "Has it beaten the Nifty?" is about the share.
+_BESIDE_AN_INDEX = re.compile(
+    r"\b(?:beat(?:en|s|ing)?|(?:out|under)perform(?:ed|s|ing)?|than|against|versus|vs|with|to|like|behind|ahead of)\s+(?:the\s+)?(?:nifty(?: ?50)?|sensex|market|index)\b", re.IGNORECASE
+)
+
+
+def _last_share(history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]] | None, *, answers_only: bool = False) -> str | None:
+    """The share the chat was last about: what a question names comes before what its answer mentions."""
+    answered: str | None = None
+    for turn in reversed(history or []):
+        ticker = find_share(str(turn.get("content") or ""), stocks)
+        if turn.get("role") == "assistant":
+            if answers_only and ticker:
+                return ticker
+            answered = ticker
+        elif not answers_only and (ticker or answered):
+            return ticker or answered
+    return None if answers_only else answered
 
 
 def _resolve_recent_stock_reference(
@@ -946,43 +623,12 @@ def _resolve_recent_stock_reference(
     history: list[dict[str, Any]] | None,
     stocks: list[dict[str, Any]] | None,
 ) -> str | None:
-    if not re.search(r"\b(top mover|top gainer|top loser|first stock|best stock|that stock|this stock|these names|the top)\b", prompt, re.IGNORECASE):
+    """The share a follow-up means without naming it, from the turns before it."""
+    first = _FIRST_OF_THE_LIST.search(prompt)
+    that = _THAT_SHARE.search(prompt) or ((_IT.search(prompt) or (kind_of(prompt) and not _EXPLAIN_PATTERNS.search(prompt))) and not _ABOUT_MANY.search(_BESIDE_AN_INDEX.sub(" ", prompt)))
+    if not first and (not that or _OF_THE_LIST.search(prompt)):
         return None
-    lookup = _ticker_lookup(stocks)
-    if not lookup:
-        return None
-    skip = {
-        "BUY", "SELL", "HOLD", "NSE", "BSE", "AI", "RSI", "MACD", "EMA", "SMA",
-        "PE", "ROE", "ROCE", "THE", "AND", "FOR", "TOP", "BEST", "BIGGEST",
-    }
-    for turn in reversed(history or []):
-        if turn.get("role") != "assistant":
-            continue
-        content = str(turn.get("content") or "").upper()
-        for symbol in re.findall(r"\b[A-Z][A-Z0-9&-]{1,14}(?:\.NS|\.BO)?\b", content):
-            clean = symbol.replace(".NS", "").replace(".BO", "")
-            if clean in skip:
-                continue
-            ticker = lookup.get(symbol) or lookup.get(clean)
-            if ticker:
-                return ticker
-    return None
-
-
-def _rewrite_suggestion(prompt: str) -> str:
-    clean = re.sub(r"\s+", " ", prompt.strip())
-    lower = clean.lower()
-    if "operating margin" in lower:
-        return "Show NSE companies with operating margin above 15% and positive 1-year returns."
-    if "roce" in lower or "debt" in lower:
-        return "Find Indian stocks with ROCE above 20% and debt-to-equity below 0.5."
-    if "dividend" in lower:
-        return "Find NSE stocks with dividend yield above 4%."
-    if "52" in lower or "momentum" in lower:
-        return "Show NSE stocks near their 52-week highs with strong 1-month momentum."
-    if "backtest" in lower or "strategy" in lower:
-        return "Backtest: buy RELIANCE when RSI crosses above 50, sell when RSI crosses below 45."
-    return "Show quality NSE stocks with ROE above 15%, low debt, and positive 1-year momentum."
+    return _last_share(history, stocks, answers_only=bool(first))  # The top of a list is named in the answer.
 
 
 # ── Mode: market movers / circuit lookup ──────────────────────────────────────
@@ -996,7 +642,7 @@ def _target_date(prompt: str) -> dt.date | None:
     """Resolve a date reference in the prompt to a concrete date, or None for
     the latest available session."""
     lower = prompt.lower()
-    today = dt.date.today()
+    today = dt.datetime.now(market_calendar.IST).date()  # The server's own clock is hours behind India.
     if "today" in lower:
         return today
     if "yesterday" in lower:
@@ -1141,10 +787,49 @@ def _move_from_series(series: list[tuple[str, float]], target: dt.date | None) -
 
 
 _LOSERS_RE = re.compile(
-    r"\b(loser|losers|lower circuit|fell|fall|declin|worst|dropped|drop|down the most|"
-    r"went down|crash|crashed|tank|tanked|plunge|plunged|slump|slumped|"
-    r"tumble|tumbled|nosedive|nosedived|sank|sunk)\b"
+    r"\b(losers?|lower circuits?|fell|falls?|fallen|falling|declin\w*|worst|drop(?:s|ped)?|down the most|"
+    r"went down|crash\w*|tank(?:ed)?|plung\w*|slump\w*|tumbl\w*|nosediv\w*|sank|sunk)\b"
 )
+
+
+def _long_day(day: dt.date) -> str:
+    return f"{day:%A} {day.day} {day:%B}"
+
+
+def _movers_said(
+    prompt: str,
+    rows: list[dict[str, Any]],
+    *,
+    losers: bool,
+    session: str | None,
+    window: str = "day",
+    currency: str = "₹",
+) -> str:
+    """The words over the biggest moves: who leads, and what the list is not.
+
+    The app draws the list itself right under them, so a model that lists it once
+    more only doubled the answer and its waiting time."""
+    first = rows[0]
+    name = re.sub(r"\s+(Limited|Ltd\.?)$", "", str(first.get("name") or first.get("symbol") or first["ticker"]).strip())
+    day = dt.date.fromisoformat(session) if session else None
+    when = {"week": "over the past week", "month": "over the past month"}.get(window) or (f"on {_long_day(day)}" if day else "in the last session")
+    close = first.get("close")
+    said = [
+        f"{name} {'fell' if losers else 'rose'} the most {when}, by {abs(first['change_pct']):.2f}%"
+        + (f" to {currency}{close:,.2f}" if isinstance(close, (int, float)) else "")
+        + f". The {len(rows)} biggest {'falls' if losers else 'rises'} are below."
+    ]
+    asked = _target_date(prompt) if window == "day" else None
+    if asked and day and asked != day:
+        if asked > day and not market_calendar.is_trading_day(asked):
+            said.append(f"The market was closed on {_long_day(asked)}, so this is the session before it.")
+        elif asked > day:
+            said.append(f"The closes of {_long_day(asked)} are not in yet, so this is the session before it.")
+        else:
+            said.append(f"Only the latest session is kept, so this is not {_long_day(asked)}.")
+    if "circuit" in prompt.lower():
+        said.append("We do not get each share's circuit limit, so the list goes by the size of the move.")
+    return " ".join(said)
 
 
 def _snapshot_rows_for_group(group: str) -> list[dict[str, Any]]:
@@ -1173,11 +858,11 @@ def _market_movers_from_snapshot(
     lower = prompt.lower()
     losers = bool(_LOSERS_RE.search(lower))
     if re.search(r"\b(week|weekly|7\s*day|past week|this week|last week)\b", lower):
-        metric_key, window_label = "ret_1w", "the past week"
+        metric_key, window = "ret_1w", "week"
     elif re.search(r"\b(month|monthly|30\s*day|past month|this month|last month)\b", lower):
-        metric_key, window_label = "ret_1m", "the past month"
+        metric_key, window = "ret_1m", "month"
     else:
-        metric_key, window_label = "change_pct", "the latest trading session"
+        metric_key, window = "change_pct", "day"
 
     rows: list[dict[str, Any]] = []
     for r in rows_raw:
@@ -1203,32 +888,18 @@ def _market_movers_from_snapshot(
     date_counts = Counter(r["date"] for r in rows if r["date"])
     session_date = max(date_counts, key=lambda d: (date_counts[d], d)) if date_counts else None
 
-    header = (
-        f"The {direction} over {window_label} (ranked across {len(rows)} NSE stocks "
-        "from precomputed Bullseye market data"
-        + (f", session dated {session_date}" if metric_key == "change_pct" and session_date else "")
-        + "):"
-    )
-    data_lines = [header, "Format - symbol: % change, latest close:"] + [
-        f"  - {r['symbol'] or r['ticker']}: {r['change_pct']:+.2f}%"
-        + (f", close {r['close']}" if r["close"] is not None else "")
-        for r in top
-    ]
-    fallback = f"The {direction} over {window_label}:\n" + "\n".join(
-        f"- {r['symbol'] or r['ticker']}: {r['change_pct']:+.2f}%"
-        + (f" (close {r['close']})" if r["close"] is not None else "")
-        for r in top
-    )
-    answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, MOVERS_SYSTEM_PROMPT, history)
+    answer = _movers_said(prompt, top, losers=losers, session=session_date, window=window)
+    leader = top[0]["symbol"] or top[0]["ticker"]
     return {
         "answer": answer,
         "mode": "movers",
         "success": True,
-        "model_used": model_used,
+        "model_used": "local",
         "target_stock": None,
         "backtest": None,
         "scan": {
             "session_date": session_date,
+            "window": window,
             "direction": direction,
             "coverage": len(rows),
             "universe": len(rows_raw),
@@ -1237,8 +908,8 @@ def _market_movers_from_snapshot(
         },
         "suggestions": [
             "Show me the biggest gainers instead" if losers else "Show me the biggest losers instead",
-            "Best stocks to invest in right now",
-            "Backtest a momentum strategy on the top mover",
+            "Show only the large companies from this list",
+            f"Backtest: buy {leader} when RSI crosses below 30, sell when it crosses 70",
         ],
     }
 
@@ -1269,47 +940,11 @@ def _movers_unavailable_message(prompt: str) -> dict[str, Any]:
             "rows": [],
         },
         "suggestions": [
-            "Best stocks to invest in right now",
+            "Which large companies are near their year high?",
             "Analyze RELIANCE",
             "Backtest a momentum strategy on TCS",
         ],
     }
-
-
-def _snapshot_candidate_stocks(
-    prompt: str,
-    known_stocks: list[dict[str, Any]] | None,
-    limit: int,
-) -> list[dict[str, Any]]:
-    """Top liquid NSE names from the snapshot (by market cap), mapped back to
-    catalog stock dicts, to ground cross-scans without fetching the whole
-    universe live. Empty when the snapshot is unavailable (caller falls back)."""
-    group = _detect_group(prompt)
-    rows = _snapshot_rows_for_group(group)
-    if not rows:
-        return []
-    by_ticker = {str(s.get("ticker")): s for s in (known_stocks or [])}
-
-    def _mcap(r: dict[str, Any]) -> float:
-        try:
-            return float(r.get("market_cap") or 0)
-        except (TypeError, ValueError):
-            return 0.0
-
-    rows.sort(key=_mcap, reverse=True)
-    out: list[dict[str, Any]] = []
-    for r in rows[:limit]:
-        ticker = str(r.get("ticker") or "")
-        if not ticker:
-            continue
-        out.append(by_ticker.get(ticker) or {
-            "ticker": ticker,
-            "symbol": r.get("symbol"),
-            "name": r.get("name"),
-            "exchange": "NSE",
-            "currency": "₹",
-        })
-    return out
 
 
 def _market_movers(
@@ -1369,14 +1004,7 @@ def _market_movers_inmemory(
         done, total = state["done"], state["total"]
 
     target = _target_date(prompt)
-    losers = bool(
-        re.search(
-            r"\b(loser|losers|lower circuit|fell|fall|declin|worst|dropped|drop|down the most|"
-            r"went down|crash|crashed|tank|tanked|plunge|plunged|slump|slumped|"
-            r"tumble|tumbled|nosedive|nosedived|sank|sunk)\b",
-            prompt.lower(),
-        )
-    )
+    losers = bool(_LOSERS_RE.search(prompt.lower()))
 
     rows: list[dict[str, Any]] = []
     for ticker, info in moves_snapshot.items():
@@ -1427,19 +1055,8 @@ def _market_movers_inmemory(
     top = rows[:15]
     direction = "biggest decliners" if losers else "biggest gainers"
 
-    data_lines = [
-        f"The {direction} for the trading session dated {session_date} "
-        f"(ranked across {len(rows)} stocks with data for that day):",
-        "Format - symbol: % change, closing price:",
-    ] + [
-        f"  - {r['symbol'] or r['ticker']}: {r['change_pct']:+.2f}%, close {r['close']}"
-        for r in top
-    ]
-
-    fallback = f"The {direction} on {session_date}:\n" + "\n".join(
-        f"- {r['symbol'] or r['ticker']}: {r['change_pct']:+.2f}% (close {r['close']})" for r in top
-    )
-    answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, MOVERS_SYSTEM_PROMPT, history)
+    answer = _movers_said(prompt, top, losers=losers, session=session_date, currency="$" if group == "US" else "₹")
+    model_used = "local"
 
     # Be honest if the full-market scan is still warming up. Appended after the
     # model's answer so the model itself never narrates backend mechanics.
@@ -1467,159 +1084,130 @@ def _market_movers_inmemory(
             "rows": top,
         },
         "suggestions": [
-            "Backtest a momentum strategy on the top mover",
-            "Show me the biggest losers instead",
-            "Scan these names for a mean-reversion setup",
+            "Show me the biggest gainers instead" if losers else "Show me the biggest losers instead",
+            f"Backtest: buy {top[0]['symbol'] or top[0]['ticker']} when RSI crosses below 30, sell when it crosses 70",
         ],
     }
 
 
 # ── Mode: technical / ROI (reuse stock_ai_service) ─────────────────────────────
-def _single_stock_reuse(
+_WANTS_A_VIEW = re.compile(
+    r"\b(?:(?<!what )(?:is|are)|does|do|did|should|why|how|trend(?:ing)?|bullish|bearish|over(?:bought|sold)|strong|weak|good|bad|mean)\b", re.IGNORECASE
+)
+
+
+_ONLY_ANOTHER_NAME = re.compile(r"(?:(?:and|now|then|so|ok|okay|what|how|about|same|for|in|on|with|of|if|it|the|a|share|stock|instead|too|also|as|well)\b[\s,.?!]*)+", re.IGNORECASE)
+
+
+def _asked_before(question: str, history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]]) -> str | None:
+    """The price, the purchase or the indicators asked for before "And in Reliance?"."""
+    if not _ONLY_ANOTHER_NAME.fullmatch(without_names(question, stocks).strip()):
+        return None
+    for turn in reversed(history or []):
+        said = str(turn.get("content") or "")
+        if turn.get("role") == "user" and not _ONLY_ANOTHER_NAME.fullmatch(without_names(said, stocks).strip()):
+            return said if kind_of(said) else None
+    return None
+
+
+def _of_one_share(question: str, ticker: str, stocks: list[dict[str, Any]]) -> Said | None:
+    """Bullseye's own call on a share, or how the share did next to an index."""
+    symbol, name, index = ticker.split(".")[0], _company_name(ticker, stocks) or ticker, index_beside(question, ticker)
+    if ticker.endswith(".NS"):
+        said = call_on(without_names(question, stocks), symbol, name)
+        if said:
+            return said
+    beside = against(question, ticker, name, index, index_name(index)) if index and len(find_shares(question, stocks)) < 2 else None
+    return Said(beside, [f"How has {symbol} done over the last year?", f"Is {symbol} expensive compared with its sector?", f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70"]) if beside else None
+
+
+def _looked_up(prompt: str, ticker: str, name: str | None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Numbers read from one share's own prices, in exact words unless the question asks what they mean."""
+    found, symbol = look_up(prompt, ticker, name), ticker.split(".")[0]
+    answer, model_used = found.answer, "local"
+    if found.more and _WANTS_A_VIEW.search(prompt):
+        answer, model_used = _narrate("\n".join([found.answer, *found.more]), prompt, found.answer, history=history, exact=True)
+    return _reply(
+        answer,
+        found.mode,
+        model_used,
+        target_stock=ticker,
+        suggestions=[
+            f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70",
+            f"What are the support and resistance levels of {symbol}?" if found.mode == "technical" else f"Current RSI and 50-day average for {symbol}",
+            f"How has {symbol} done over the last year?",
+        ],
+    )
+
+
+def _about_a_share(
     prompt: str,
     ticker: str,
     known_stocks: list[dict[str, Any]] | None,
     history: list[dict[str, Any]] | None = None,
+    named: bool = True,
 ) -> dict[str, Any]:
-    raw = run_stock_ai_search(prompt, ticker, known_stocks, with_summary=False)
-    deterministic = raw.get("answer") or "Here is what the data shows."
-
-    if raw.get("type") == "technical_analysis":
-        metrics = raw.get("metrics", {})
-        data_lines = [f"Stock: {raw.get('target_stock')}"] + [
-            f"{key}: {value}" for key, value in metrics.items() if value is not None
-        ]
-        mode = "technical"
-    elif raw.get("type") == "historical_roi":
-        data_lines = [
-            f"Stock: {raw.get('target_stock')}",
-            f"Bought {raw.get('quantity')} share(s) at {raw.get('buy_price')} on {raw.get('investment_date')}",
-            f"Latest close {raw.get('current_price')} on {raw.get('latest_date')}",
-            f"Invested {raw.get('invested')}, now worth {raw.get('current_value')}",
-            f"P&L {raw.get('pnl')} ({raw.get('return_pct')}%)",
-        ]
-        mode = "roi"
-    else:
-        data_lines = [deterministic]
-        mode = raw.get("type", "technical")
-
-    answer, model_used = _narrate("\n".join(data_lines), prompt, deterministic, history=history)
+    """Anything else about one company, answered from its own prices and figures."""
+    turns = [
+        {"role": turn["role"], "content": str(turn.get("content") or "").strip()[:1500]}
+        for turn in (history or [])[-4:]
+        if turn.get("role") in {"user", "assistant"} and str(turn.get("content") or "").strip()
+    ]
+    answer, by_a_model = answer_about_share(prompt, ticker, known_stocks, turns, named, _company_name(ticker, known_stocks))
+    symbol = ticker.split(".")[0]
+    next_ones = {
+        "year": f"How has {symbol} done over the last year?",
+        "risk": f"What are the main risks for {symbol}?",
+        "rsi": f"Current RSI and 50-day average for {symbol}",
+        "backtest": f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70",
+    }
     return {
         "answer": answer,
-        "mode": mode,
+        "mode": "general",
         "success": True,
-        "model_used": model_used,
-        "target_stock": raw.get("target_stock"),
-        "backtest": raw.get("custom_metrics"),
+        "model_used": "ai" if by_a_model else "local",
+        "target_stock": ticker,
+        "context_used": True,
+        "backtest": None,
         "scan": None,
-        "detail": raw,
-        "suggestions": [
-            f"Backtest a simple strategy on {raw.get('target_stock')}",
-            f"What is the support and resistance for {raw.get('target_stock')}?",
-        ],
+        "suggestions": [question for word, question in next_ones.items() if word not in prompt.lower()][:3],
     }
 
 
-def _screening_answer(
-    prompt: str,
-    known_stocks: list[dict[str, Any]] | None,
-    history: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    group = _detect_group(prompt)
-    universe = _group_universe(group, known_stocks)
-    if not universe:
-        raise ValueError("No stocks available to screen.")
+# A question about the list just shown, not about the whole market.
+_OF_THE_LIST = re.compile(
+    r"\b(?:this|that|the) list\b|\b(?:these|those) (?:names?|stocks?|shares?|companies|results?|ones|banks?)\b|"
+    r"\b(?:of|from|among) (?:them|these|those)\b",
+    re.IGNORECASE,
+)
+_LIST_ROWS = 20  # Rows sent with an answer; the Stocks page has the rest.
 
-    result = screen_stocks(prompt, universe)
-    rows = result.get("rows") or []
-    matched_rules = result.get("matchedRules") or []
-    explanation = result.get("explanation") or ""
-    source = result.get("source") or "Bullseye screener"
-    rewritten_prompt = None
-    if not rows:
-        candidate_prompt = _rewrite_suggestion(prompt)
-        if candidate_prompt and candidate_prompt.lower() != prompt.lower():
-            retry = screen_stocks(candidate_prompt, universe)
-            retry_rows = retry.get("rows") or []
-            if retry_rows:
-                rewritten_prompt = candidate_prompt
-                result = retry
-                rows = retry_rows
-                matched_rules = retry.get("matchedRules") or []
-                explanation = retry.get("explanation") or ""
-                source = retry.get("source") or source
 
-    if not rows:
-        suggestion = _rewrite_suggestion(prompt)
-        answer = (
-            "I could not return a reliable shortlist for that exact wording from the current snapshot, "
-            "so I did not invent results.\n\n"
-            f"Try this instead: `{suggestion}`\n\n"
-            f"What I understood: {', '.join(matched_rules) if matched_rules else 'no supported numeric screen'}."
-        )
-        return {
-            "answer": answer,
-            "mode": "screener",
-            "success": True,
-            "model_used": "local",
-            "target_stock": None,
-            "backtest": None,
-            "scan": None,
-            "screener": {"rows": [], "matchedRules": matched_rules, "explanation": explanation, "source": source},
-            "suggestions": [
-                suggestion,
-                "Show NSE stocks near their 52-week highs with rising volume",
-                "Backtest a momentum strategy on the first result",
-            ],
-        }
+def _list_before(history: list[dict[str, Any]] | None) -> str | None:
+    """The question behind the last list of the chat, with what narrowed it down since.
+    "Only the low-debt ones from this list" says little without it."""
+    asked: list[str] = []
+    for turn in reversed(history or []):
+        said = str(turn.get("content") or "").strip()
+        if turn.get("role") != "user" or not said or wants_a_test(said) or limits_of(said):
+            continue
+        asked.append(said)
+        if not _OF_THE_LIST.search(said):
+            return ". Then, from that list only: ".join(part.rstrip(" .?!") for part in reversed(asked)) if _classify(said, None) in {"SCREENER", "MOVERS"} else None
+    return None
 
-    if stock_snapshot_service is not None and hasattr(stock_snapshot_service, "enrich_metric_rows"):
-        rows = stock_snapshot_service.enrich_metric_rows(rows, max_age_hours=None)
 
-    top = rows[:12]
+def _shares_listed(question: str, stocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The shares of the list that a question made."""
+    if _classify(question, None) == "MOVERS":
+        rows = (_market_movers(question, stocks).get("scan") or {}).get("rows") or []
+    else:
+        rows = [row.get("stock") or {} for row in intelligent_smart_search(question, [], mode="nl").get("rows") or []]
+    return [row for row in rows if row.get("ticker")]
 
-    def n(value: Any, digits: int = 2) -> str:
-        try:
-            if value is None:
-                return "n/a"
-            return f"{float(value):.{digits}f}"
-        except Exception:
-            return "n/a"
 
-    data_lines = [
-        f"User prompt: {prompt}",
-        f"Computed screen used: {rewritten_prompt or prompt}",
-        f"Source: {source}",
-        f"Matched rules: {', '.join(matched_rules) if matched_rules else 'broad Bullseye screen'}",
-        f"Explanation: {explanation}",
-        "Rows:",
-    ]
-    for index, row in enumerate(top, 1):
-        stock = row.get("stock") or {}
-        technical = row.get("technical") or {}
-        data_lines.append(
-            f"{index}. {stock.get('symbol') or stock.get('ticker')} - {stock.get('name') or ''}; "
-            f"price {n(row.get('cmp'))}; PE {n(row.get('pe'))}; ROE {n(row.get('roe'))}%; "
-            f"ROCE {n(row.get('roce') or row.get('avgRoce7Yr'))}%; debt/equity {n(row.get('debtToEquity'))}; "
-            f"operating margin {n(row.get('operatingMargin'))}%; dividend yield {n(row.get('divYield'))}%; "
-            f"1M return {n(technical.get('return1mPct'))}%; 1Y return {n(technical.get('return1yPct'))}%; "
-            f"reason: {row.get('reason') or ''}"
-        )
-
-    fallback_lines = ["Here are the best matches I found:"]
-    if rewritten_prompt:
-        fallback_lines.append(f"I interpreted your question as: {rewritten_prompt}")
-    for row in top[:8]:
-        stock = row.get("stock") or {}
-        technical = row.get("technical") or {}
-        fallback_lines.append(
-            f"- {stock.get('symbol') or stock.get('ticker')}: PE {n(row.get('pe'))}, "
-            f"ROE {n(row.get('roe'))}%, ROCE {n(row.get('roce') or row.get('avgRoce7Yr'))}%, "
-            f"1Y return {n(technical.get('return1yPct'))}%."
-        )
-    fallback = "\n".join(fallback_lines)
-    answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, SCREENER_SYSTEM_PROMPT, history)
-
+def _list_result(answer: str, model_used: str, found: dict[str, Any], suggestions: list[str]) -> dict[str, Any]:
+    reading = str(found.get("summary") or found.get("explanation") or "").strip()
     return {
         "answer": answer,
         "mode": "screener",
@@ -1628,13 +1216,112 @@ def _screening_answer(
         "target_stock": None,
         "backtest": None,
         "scan": None,
-        "screener": {"rows": top, "matchedRules": matched_rules, "explanation": explanation, "source": source},
-        "suggestions": [
-            "Backtest a momentum strategy on the first result",
-            "Show only low-debt names from this list",
-            "Find similar stocks with stronger 1-year momentum",
-        ],
+        "screener": {
+            "rows": (found.get("rows") or [])[:_LIST_ROWS],
+            "count": found.get("count") or 0,
+            "more": bool(found.get("more")),
+            "columns": found.get("columns") or [],
+            "table": found.get("table"),
+            "sql": found.get("generated_sql"),
+            "matchedRules": [],
+            "explanation": reading,
+            "source": found.get("source"),
+        },
+        "suggestions": suggestions,
     }
+
+
+# A figure of the table as people say it. Bare numbers made "₹28,847 crore" into "₹28.85 billion".
+_SAID_WITH_UNITS = {
+    "price": "share price ₹{:,.2f}", "change_pct": "last day {:+.1f}%", "gap_pct": "opened {:+.1f}% from the close before",
+    "market_cap_cr": "market value ₹{:,.0f} crore", "trailing_pe": "P/E {:.1f}", "forward_pe": "P/E on expected profit {:.1f}",
+    "price_to_book": "price-to-book {:.2f}", "roe": "return on equity {:.1f}%", "roa": "return on assets {:.1f}%", "debt_to_equity": "debt-to-equity {:.2f}",
+    "revenue_growth": "sales growth {:+.1f}%", "profit_growth": "profit growth {:+.1f}%", "earnings_quarterly_growth": "last quarter's profit {:+.1f}%",
+    "dividend_yield": "dividend yield {:.2f}%", "operating_margin": "operating margin {:.1f}%", "profit_margin": "net margin {:.1f}%", "beta": "beta {:.2f}",
+    "rsi14": "RSI {:.0f}", "mfi14": "money flow index {:.0f}", "sma20": "20-day average ₹{:,.2f}", "sma50": "50-day average ₹{:,.2f}", "sma200": "200-day average ₹{:,.2f}",
+    "ret_1w": "past week {:+.1f}%", "ret_1m": "past month {:+.1f}%", "ret_3m": "past three months {:+.1f}%", "ret_6m": "past six months {:+.1f}%", "ret_1y": "past year {:+.1f}%",
+    "high_52w": "52-week high ₹{:,.2f}", "low_52w": "52-week low ₹{:,.2f}", "vol_ratio": "volume {:.1f} times its usual",
+}
+_IN_RUPEES = {"market_cap": "market value", "total_debt": "debt", "total_cash": "cash"}
+
+
+def _with_its_unit(column: str, value: Any) -> str | None:
+    if value is None or isinstance(value, str) or value != value:
+        return None
+    if column in _IN_RUPEES:
+        return f"{_IN_RUPEES[column]} ₹{value / 1e7:,.0f} crore"
+    return _SAID_WITH_UNITS[column].format(value) if column in _SAID_WITH_UNITS else None
+
+
+def _screening_answer(
+    prompt: str,
+    known_stocks: list[dict[str, Any]] | None,
+    history: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """The shares that fit what was asked, found by the Stocks page's own reader.
+
+    It knows sectors, themes and every number of the table, which has no US shares.
+    None means that it was no question for a list."""
+    if _detect_group(prompt) == "US":
+        return _reply(
+            "I can only make lists of Indian shares. I know the P/E, the debt and the growth of the companies on the NSE, but only the prices of US companies. "
+            "You can still ask about one US company by its name.",
+            "general",
+            suggestions=["Cheap, profitable mid caps with low debt", "How has Apple done over the last year?", "Which NSE technology companies have a P/E below 20?"],
+        )
+    before = _list_before(history) if _OF_THE_LIST.search(prompt) else None
+    found = intelligent_smart_search(f"{before}. Then, from that list only: {prompt.rstrip(' .?!')}" if before else prompt, [], mode="nl")
+    if found.get("mode") == "answer":
+        return None
+    if found.get("mode") == "unavailable":
+        return _list_result(
+            "I could not read that as a list just now, so I did not guess. Try again in a minute, or type it "
+            "into the search on the Stocks page, which knows the common filters by itself.",
+            "local",
+            {},
+            [prompt, "Show me the biggest gainers on the last trading day"],
+        )
+
+    rows, table = found.get("rows") or [], found.get("table")
+    reading = str(found.get("summary") or found.get("explanation") or "").strip().rstrip(".")
+    if not rows and not table:
+        return _list_result(
+            f"No share fits all of that at the latest close. This is how I read it: {reading}. "
+            "Loosen one of the conditions and ask again.",
+            "local",
+            found,
+            ["Banks below book value with ROE above 10", "Which large companies are near their year high?"],
+        )
+
+    lines = [f"How the question was read: {reading}"]
+    if found.get("caveat"):
+        lines.append(f"What the data lacks: {found['caveat']}")
+    if table:
+        lines.append(" | ".join(str(column) for column in table["columns"]))
+        lines += [" | ".join(str(value) for value in row) for row in table["rows"][:40]]
+        said = f"{reading}. The numbers are below."
+        next_up = ["Which sector did best over the last year?", "Cheap, profitable mid caps with low debt"]
+    else:
+        count = found.get("count") or len(rows)
+        lines.append(f"Shares that fit: {'at least ' if found.get('more') else ''}{count}")
+        by_symbol = {str(row.get("symbol")): row for row in _snapshot_rows_for_group("NSE")}
+        for row in rows[:12]:
+            stock = row.get("stock") or {}
+            numbers = by_symbol.get(str(stock.get("symbol"))) or {}
+            facts = [_with_its_unit(column, numbers.get(column)) for column in found.get("columns") or []]
+            lines.append(f"- {stock.get('name') or stock.get('symbol')}: {', '.join(filter(None, facts))}")
+        said = f"{'At least ' if found.get('more') else ''}{count} {'share fits' if count == 1 else 'shares fit'}: {reading[:1].lower()}{reading[1:]}."
+        first = str((rows[0].get("stock") or {}).get("symbol") or "")
+        lower = prompt.lower()
+        next_up = [f"Backtest: buy {first} when RSI crosses below 30, sell when it crosses 70"]
+        if len(rows) > 3:
+            next_up += [
+                question
+                for word, question in (("debt", "Show only the low-debt ones from this list"), ("large", "Show only the large companies from this list"), ("high", "Show only those near their year high from this list"))
+                if word not in lower and not (word == "debt" and re.search(r"bank|financ|lender", lower))
+            ]
+    answer, model_used = _narrate("\n".join(lines), prompt, said, SCREENER_SYSTEM_PROMPT, history, exact=not table)
+    return _list_result(answer, model_used, found, next_up[:3])
 
 
 # ── App context enrichment (don't send Groq just the bare question) ────────────
@@ -1800,7 +1487,9 @@ def _general_chat(
     history: list[dict[str, Any]] | None,
     ticker: str | None = None,
     context: dict[str, Any] | None = None,
+    about: str | None = None,
 ) -> dict[str, Any]:
+    """An answer in the model's own words. `about` is the company the question itself names, if any."""
     if not llm_client.any_provider_available():
         return {
             "answer": (
@@ -1823,6 +1512,11 @@ def _general_chat(
     # snapshot of the resolved/selected stock. This is what makes answers
     # specific instead of generic.
     context_blocks: list[str] = []
+    if about:  # "Zomato" is listed as Eternal, and the model does not know that.
+        context_blocks.append(f"The question is about this listed company: {about}.")
+    facts = "" if about else facts_about(prompt)
+    if facts:
+        context_blocks.append(facts)
     client_ctx = _format_client_context(context)
     if client_ctx:
         context_blocks.append(client_ctx)
@@ -1834,7 +1528,8 @@ def _general_chat(
         if snap_text:
             context_blocks.append(snap_text)
 
-    messages = [{"role": "system", "content": GENERAL_SYSTEM_PROMPT}]
+    # A question that names a listed company is never off topic.
+    messages = [{"role": "system", "content": GENERAL_SYSTEM_PROMPT if about else f"{GENERAL_SYSTEM_PROMPT}\n- {LLM_RULE}"}]
     if context_blocks:
         messages.append(
             {
@@ -1879,82 +1574,6 @@ def _general_chat(
             "Backtest: buy TCS when RSI crosses below 30, sell when it crosses 70",
             "Which NSE stocks do best with a golden cross strategy?",
             "Explain the difference between win rate and profitability",
-        ],
-    }
-
-
-# ── Entry point ────────────────────────────────────────────────────────────────
-def _strategy_alert(prompt: str, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Backtest a user-typed strategy via the structured engine and offer to turn
-    it into a daily alert. Used inside Ask-AI so strategies live in the chat (no
-    separate page). Falls back to general chat if the rule can't be mapped."""
-    try:
-        from app.services import strategy_engine as se
-    except Exception:  # noqa: BLE001
-        return _general_chat(prompt, history, None, None)
-
-    try:
-        strategy_json = se.translate_strategy(prompt)
-    except ValueError as exc:
-        res = _general_chat(prompt, history, None, None)
-        note = str(exc)
-        if "intraday" in note.lower():
-            res["answer"] = f"{note}\n\n{res['answer']}"
-        return res
-
-    cap = int(os.getenv("ASK_AI_STRATEGY_CAP", "25"))
-    budget = float(os.getenv("ASK_AI_STRATEGY_BUDGET_SEC", "12"))
-    bt = se.backtest_strategy(strategy_json, cap=cap, time_budget_sec=budget)
-    stats = bt.get("stats") or {}
-    oos = bt.get("out_of_sample") or {}
-    alertable = bool(bt.get("alertable"))
-
-    data_lines = [
-        "Educational backtest of the user's strategy on recent NSE history:",
-        f"Trades: {stats.get('trades')}; win rate {stats.get('win_rate')}%; "
-        f"avg per trade {stats.get('avg_return_per_trade')}%; median {stats.get('median_return')}%; "
-        f"max drawdown {stats.get('max_drawdown')}%.",
-        f"Out-of-sample avg per trade: {oos.get('avg_return_per_trade')}%.",
-        f"Stocks scanned: {bt.get('scanned')}" + (" (partial: time budget reached)" if bt.get("partial") else "") + ".",
-        f"Quality gate: {'PASSED, eligible for daily alerts.' if alertable else 'NOT met.'} {bt.get('quality', {}).get('reason', '')}",
-    ]
-    fallback = (
-        f"I backtested that: {stats.get('trades')} trades, {stats.get('win_rate')}% win rate, "
-        f"{stats.get('avg_return_per_trade')}% average per trade, max drawdown {stats.get('max_drawdown')}%. "
-        + ("It clears the quality gate, so you can turn it into a daily alert." if alertable
-           else "It doesn't clear the quality gate, so I wouldn't auto-alert on it yet.")
-    )
-    answer, model_used = _narrate("\n".join(data_lines), prompt, fallback, ANALYST_SYSTEM_PROMPT, history)
-    if alertable:
-        answer += "\n\n_Want this as a daily email alert? Tap “Save as daily alert” below (sign in required)._"
-
-    return {
-        "answer": answer,
-        "mode": "strategy",
-        "success": True,
-        "model_used": model_used,
-        "target_stock": None,
-        "backtest": None,
-        "scan": None,
-        # Top-level fields the Ask-AI frontend reads to render the strategy block
-        # and the "Save as daily alert" button.
-        "strategy_json": strategy_json,
-        "strategy_alert": {
-            "alertable": alertable,
-            "quality": bt.get("quality"),
-            "stats": stats,
-            "out_of_sample": oos,
-            "recent_signals": bt.get("recent_signals"),
-            "scanned": bt.get("scanned"),
-            "partial": bt.get("partial"),
-            "disclaimer": bt.get("disclaimer"),
-            "cta": "Save as daily alert" if alertable else None,
-        },
-        "disclaimer": bt.get("disclaimer"),
-        "suggestions": [
-            "Tighten the stop to 8% and re-test",
-            "Add a 10% profit target",
-            "Try it only on large-cap stocks",
         ],
     }
 
@@ -2009,7 +1628,24 @@ def _augment_suggestions(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _same_words(text: Any) -> str:
+    return re.sub(r"[\W_]+", " ", str(text or "").lower()).strip()
+
+
 def run_ask_ai(
+    prompt: str,
+    history: list[dict[str, Any]] | None = None,
+    known_stocks: list[dict[str, Any]] | None = None,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    result = _answered(prompt, history, known_stocks, context)
+    # Nothing to tap that was asked a moment ago.
+    asked = {_same_words(prompt), *(_same_words(turn.get("content")) for turn in history or [] if turn.get("role") == "user")}
+    result["suggestions"] = [s for s in result.get("suggestions") or [] if _same_words(s) not in asked]
+    return result
+
+
+def _answered(
     prompt: str,
     history: list[dict[str, Any]] | None = None,
     known_stocks: list[dict[str, Any]] | None = None,
@@ -2037,7 +1673,6 @@ def run_ask_ai(
                 "What is a P/E ratio and what is a good one?",
             ],
         })
-    prompt = _expand_strategy_followup(prompt, history)
 
     # Remember the fullest catalog we have ever seen so ticker resolution and the
     # background market scan cover EVERY listed stock, even when a later request
@@ -2045,43 +1680,82 @@ def run_ask_ai(
     _remember_universe(known_stocks)
     universe = _all_known_stocks(known_stocks)
 
-    referenced_ticker = _resolve_recent_stock_reference(prompt, history, universe)
-    ticker = _resolve_ticker(prompt, universe) or referenced_ticker
-    if referenced_ticker and not _resolve_ticker(prompt, universe):
-        prompt = f"{prompt} on {referenced_ticker}"
+    def named(text: str) -> str | None:
+        return find_share(text, universe) or index_in(text)
+
+    a_test = test_asked(prompt, named(prompt), history, named)
+    if not a_test:  # "And banks?", "And over the last 5 years?"
+        prompt = in_full(prompt, history)
+        when = only_when(prompt)
+        if when and _last_share(history, universe):
+            prompt = f"How has it done {when}?"
+    question = prompt
+    ticker = find_share(prompt, universe)
+    if not ticker:
+        ticker = _resolve_recent_stock_reference(prompt, history, universe)
+        if not ticker and not a_test and _ITS_TARGET.search(prompt):  # "What is the target?" goes on about a call.
+            ticker = _last_share(history, universe)
+        if ticker:
+            prompt = f"{prompt} ({ticker})"
+    elif _COMPARES.search(prompt) and len(find_shares(prompt, universe)) == 1:
+        # "How does that compare with Infosys?": the share before is one side of it.
+        before = _last_share(history, universe)
+        if before and before != ticker:
+            prompt, ticker = f"{prompt} ({before})", before
+    about = f"{_company_name(ticker, universe) or ticker} ({ticker})" if ticker else None
     # If the prompt itself names no stock, fall back to whatever the UI says is
     # currently selected so general questions still get real context.
-    if not ticker and context and not _is_recovery_strategy_idea(prompt):
+    if not ticker and context:
         selected = str(context.get("selected_ticker") or context.get("selected_symbol") or "").upper()
         if selected:
-            ticker = selected if "." in selected else (_resolve_ticker(selected, universe) or selected)
+            ticker = selected if "." in selected else (find_share(selected, universe) or selected)
+    before = _asked_before(question, history, universe) if about else None
+    if before:
+        prompt = before
     intent = _classify(prompt, ticker)
+    asked = test_asked(question, ticker if about else index_in(question), history, named)
+    if asked and asked.watch and asked.ticker:
+        index = asked.ticker in INDICES
+        return _augment_suggestions(_reply(
+            f"I cannot watch {'an index' if index else 'one share by itself'} yet. The daily emails check a rule on every NSE share after the market has closed, and name the shares it fires on.",
+            "general",
+            target_stock=None if index else asked.ticker,
+            suggestions=["Email me when a large company falls 5% in a day", f"What are the support and resistance levels of {_short(asked.ticker)}?"],
+        ))  # fmt: skip
+    if asked and not asked.ticker and any(map(ON_THE_LIST.search, asked.texts)):
+        said = next(text for text in reversed(asked.texts) if ON_THE_LIST.search(text))
+        turns = [turn.get("content") for turn in history or []]
+        asked = asked._replace(listed=_list_before((history or [])[: turns.index(said)] if said in turns else history))
+    elif asked and not asked.ticker and not asked.watch and asked.texts == (question,) and not (ON_ALL.search(question) or asked.shares()):
+        asked = asked._replace(ticker=ticker)  # The share that the question was opened from.
 
     result: dict[str, Any] | None = None
     try:
-        if intent == "STRATEGY":
-            result = _strategy_alert(prompt, history)
+        # About no company: the exchange's hours, how the market did, and Bullseye's own calls and record.
+        said = None if asked else _of_one_share(question, ticker, universe) if about else market_answer(question)
+        if said:
+            result = _reply(said.text, "general", target_stock=ticker if about else None, suggestions=said.suggestions)
+        elif asked:
+            intent = "TEST"
+            result = _test_answer(asked, question, history, universe)
         elif intent == "MOVERS":
             result = _market_movers(prompt, universe, history)
         elif intent == "SCREENER":
             result = _screening_answer(prompt, universe, history)
-        elif intent == "CROSS_SCAN":
-            result = _cross_scan(prompt, universe, history)
-        elif intent == "BACKTEST" and ticker:
-            result = _single_backtest(prompt, ticker, history, universe)
-        elif intent in {"TECHNICAL", "ROI"} and ticker:
-            result = _single_stock_reuse(prompt, ticker, universe, history)
+        elif intent in {"PRICE", "TECHNICAL", "ROI"} and ticker:
+            result = _looked_up(prompt, ticker, _company_name(ticker, universe), history)
+        elif intent == "GENERAL" and ticker and (about or not _EXPLAIN_PATTERNS.search(prompt)):
+            result = _about_a_share(prompt, ticker, universe, history, named=bool(about))
+    except NoRule as why:
+        return _augment_suggestions(_needs_rule_answer(str(why), ticker))
     except Exception as exc:  # noqa: BLE001 - degrade gracefully to a chat answer
         print(f"[AskAI] {intent} handler failed, falling back to chat: {exc}")
-        fallback = _general_chat(prompt, history, ticker, context)
-        fallback["answer"] = (
-            f"I tried to run the numbers for that but hit a snag ({exc}). "
-            f"Here's what I can tell you generally:\n\n{fallback['answer']}\n\n"
-            f"Try this prompt for a computable result: `{_rewrite_suggestion(prompt)}`"
-        )
-        fallback["success"] = True
+        fallback = _general_chat(prompt, history, ticker, context, about)
+        fallback["answer"] = f"I could not work out the numbers for that just now. Without them, this is what I can say:\n\n{fallback['answer']}"
         return _augment_suggestions(fallback)
 
     if result is None:
-        result = _general_chat(prompt, history, ticker, context)
+        result = _general_chat(prompt, history, ticker, context, about)
+    if ticker == "TMPV.NS" and _TATA_MOTORS.search(prompt):
+        result["answer"] = f"{result['answer']}\n\n{_TATA_MOTORS_NOTE}"
     return _augment_suggestions(result)

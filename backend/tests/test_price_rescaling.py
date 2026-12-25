@@ -7,6 +7,7 @@ import pandas as pd
 
 from app.services import data_service as ds
 from app.services import screener_service as ss
+from app.services import share_lookup
 from app.services import stock_ai_service as sai
 from app.services.price_rescaling import one_bar_a_day, rescale_history
 from scripts import build_snapshot
@@ -150,12 +151,11 @@ class StockPageTests(unittest.TestCase):
         true, seen = demerged({160: 0.3742}, sessions=760)
         with unittest.mock.patch.object(ds, "get_historical_data", return_value=seen):
             seen = ds.get_rescaled_history("S1.NS", days=1095)
-        true, seen = sai._prepare_df(true), sai._prepare_df(seen)
-        instruction = {"target_stock": "S1.NS", "ai_context_summary": ""}
+        true, seen = share_lookup.prepared(true), share_lookup.prepared(seen)
         want, got = dict(sai._market_context(true)), dict(sai._market_context(seen))
         self.assertEqual(got, want)
-        self.assertTrue({"52-week high", "1 year %", "vs SMA 200", "Biggest one-day fall (1y)"} <= set(got))
-        self.assertEqual(sai._handle_technical_analysis(instruction, seen), sai._handle_technical_analysis(instruction, true))
+        self.assertTrue({"52-week high", "1 year %", "200-day average price", "Biggest one-day fall (1y)"} <= set(got))
+        self.assertEqual(share_lookup.technical("S1.NS", seen), share_lookup.technical("S1.NS", true))
 
 
 def yahoo_answer(bars, *, price=None, traded=None, opens_at="03:45"):

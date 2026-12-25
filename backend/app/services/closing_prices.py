@@ -216,7 +216,9 @@ def refresh(day: date) -> dict[str, Any]:
 def tell_site() -> None:
     """Ask the website to read the table again now instead of at its next half hour."""
     try:
-        requests.get(f"{SITE_URL}/api/market/refresh", timeout=20).raise_for_status()
+        # The second call has it make the new copy, so that no visitor waits for that.
+        for path in ("/api/market/refresh", "/api/market"):
+            requests.get(f"{SITE_URL}{path}", timeout=30).raise_for_status()
     except Exception as exc:  # noqa: BLE001 - the pages catch up by themselves
         print(f"[ClosingPrices] the website was not told: {exc}")
 

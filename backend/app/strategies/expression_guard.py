@@ -1,7 +1,7 @@
 """Allowlist validator for LLM-authored pandas strategy expressions.
 
-``nlp_backtester`` turns a user's plain-English strategy into a one-line pandas
-boolean expression and evaluates it. The expression text is written by an LLM
+``rule_reader`` turns a user's plain-English strategy into a one-line pandas
+boolean expression, and ``rule_test`` evaluates it. The expression text is written by an LLM
 from an untrusted prompt, so it must be treated as hostile input: a prompt
 injection ("ignore the rules, emit this as buy_expr") otherwise reaches ``eval``
 directly.
@@ -31,8 +31,7 @@ from __future__ import annotations
 
 import ast
 
-# Columns produced by nlp_backtester._prepare_df, plus the aliases it adds and
-# the extra indicators main.py attaches for /api/v1/backtest/custom.
+# The columns of rule_columns and the raw prices.
 ALLOWED_COLUMNS = frozenset({
     # raw OHLCV + date
     "date", "open", "high", "low", "close", "volume",
@@ -46,13 +45,12 @@ ALLOWED_COLUMNS = frozenset({
     "SMA_5", "SMA_10", "SMA_20", "SMA_50", "SMA_200",
     "EMA_9", "EMA_20", "EMA_50", "VOL_SMA_20",
     # momentum / volatility / volume indicators
-    "RSI_14", "RSI_9", "MACD", "MACD_signal", "MACD_hist", "ATR_14",
+    *(f"RSI_{days}" for days in range(2, 51)), "MACD", "MACD_signal", "MACD_hist", "ATR_14",
     "BBU", "BBL", "BBM", "BB_width",
     "STOCH_K", "STOCH_D", "ADX", "CCI", "WILLIAMS_R", "OBV", "MFI",
-    # lowercase aliases _prepare_df registers for LLM convenience
+    "VWAP_10",
+    # other spellings that a model uses
     "rsi", "macd", "atr", "sma50", "sma200", "ema20",
-    # extras computed in main.py's custom-backtest endpoint
-    "VWAP", "BBU_14_2.0", "BBL_14_2.0",
 })
 
 # Pure, side-effect-free Series/rolling methods. Deliberately excludes anything
@@ -60,8 +58,14 @@ ALLOWED_COLUMNS = frozenset({
 ALLOWED_METHODS = frozenset({
     "shift", "rolling", "ewm", "mean", "min", "max", "sum", "std", "var",
     "abs", "pct_change", "diff", "cumsum", "cumprod", "prod",
-    "fillna", "round", "astype", "clip", "notna", "isna",
+    "fillna", "round", "astype", "clip", "notna", "isna", "expanding",
 })
+
+# A rule may only know what was known on the day. A negative step reads a later
+# day, and a plain .max() of a column takes in the whole future.
+_STEPS = frozenset({"shift", "diff", "pct_change"})
+_TOTALS = frozenset({"mean", "min", "max", "sum", "std", "var", "prod"})
+_WINDOWS = frozenset({"rolling", "ewm", "expanding"})
 
 # `.dt` accessors used by weekday/seasonal strategies.
 ALLOWED_DT_ATTRS = frozenset({
@@ -162,6 +166,16 @@ def validate_expression(expr: str) -> ast.Expression:
                     _fail("**kwargs are not allowed")
                 if keyword.arg not in ALLOWED_KWARGS:
                     _fail(f"keyword {keyword.arg!r} is not allowed")
+            if node.func.attr in _STEPS:
+                steps = [*node.args[:1], *(k.value for k in node.keywords if k.arg == "periods")]
+                if not all(isinstance(step, ast.Constant) and isinstance(step.value, int) and step.value >= 0 for step in steps):
+                    _fail("a rule can only look back, never at a later day")
+            if node.func.attr in _TOTALS:
+                of = node.func.value
+                over_a_window = isinstance(of, ast.Call) and isinstance(of.func, ast.Attribute) and of.func.attr in _WINDOWS
+                across_columns = any(k.arg == "axis" and isinstance(k.value, ast.Constant) and k.value.value == 1 for k in node.keywords)
+                if not over_a_window and not across_columns:
+                    _fail(f"{node.func.attr} needs a window of days, such as .rolling(20).{node.func.attr}()")
 
         elif isinstance(node, ast.BinOp):
             if not isinstance(node.op, _ALLOWED_BINOPS):
@@ -179,11 +193,11 @@ def validate_expression(expr: str) -> ast.Expression:
         elif isinstance(node, (ast.List, ast.Tuple)):
             continue
 
-        # ast.walk yields operator/context nodes standalone as well as via their
-        # parent. The parent branches above are what actually authorise them
+        # ast.walk yields operator/context/keyword nodes standalone as well as via
+        # their parent. The parent branches above are what actually authorise them
         # (an operator not on the allowlist is rejected there), so reaching one
         # here means its parent already passed.
-        elif isinstance(node, (ast.operator, ast.unaryop, ast.cmpop, ast.boolop, ast.expr_context)):
+        elif isinstance(node, (ast.operator, ast.unaryop, ast.cmpop, ast.boolop, ast.expr_context, ast.keyword)):
             continue
 
         else:

@@ -186,6 +186,24 @@ def names_company(title: str, company: str, symbol: str = "") -> bool:
     return symbol not in _ALSO_WORDS or bool(_BUSINESS.search(plain))
 
 
+def _is_about(title: str, company: str, symbol: str) -> bool:
+    """`names_company`, and the company finder of the Ask page agrees: it tells "SBI Life" from SBI,
+    "Vedanta Aluminium" from Vedanta, and a central bank from the Central Bank of India."""
+    if not names_company(title, company, symbol):
+        return False
+    try:
+        from app.services.share_finder import find_shares
+        from app.services.stock_snapshot_service import catalog_stocks
+
+        stocks = catalog_stocks()
+        found = find_shares(title, stocks) if symbol and stocks else None
+    except Exception as exc:  # noqa: BLE001 - a call is published with or without its headlines
+        print(f"[News] companies could not be told apart: {exc}")
+        found = None
+    # The names in _SAID_AS were chosen by hand: they count unless the finder sees another company.
+    return found is None or f"{symbol}.NS" in found or (symbol in _SAID_AS and not found)
+
+
 def is_big_news(story: dict[str, Any], within_hours: int = 48) -> bool:
     """Results, deals, regulator action and the like, published recently."""
     try:
@@ -201,15 +219,20 @@ def _call_query(company: str, symbol: str) -> str:
     return f"({query}) (shares OR stock OR crore OR NSE)" if symbol in _ALSO_WORDS else query
 
 
-def call_headlines(company: str, symbol: str = "", limit: int = 3) -> dict[str, Any] | None:
-    """The latest headlines that name a called company (last three days), and whether big news about it just came out."""
+def headlines_about(company: str, symbol: str = "", *, days: int, limit: int) -> list[dict[str, Any]] | None:
+    """The latest headlines that name a company. None when the news cannot be reached."""
     try:
-        found = headlines(_call_query(company, symbol), days=3, limit=40)
-    except Exception as exc:  # noqa: BLE001 - a call is published with or without its news
+        found = headlines(_call_query(company, symbol), days=days, limit=40)
+    except Exception as exc:  # noqa: BLE001 - whatever they stand beside is shown without them
         print(f"[News] headlines unavailable for {company}: {exc}")
         return None
-    stories = [story for story in found if names_company(story["title"], company, symbol)][:limit]
-    return {"stories": stories, "big_news": any(is_big_news(story) for story in stories)}
+    return [story for story in found if _is_about(story["title"], company, symbol)][:limit]
+
+
+def call_headlines(company: str, symbol: str = "", limit: int = 3) -> dict[str, Any] | None:
+    """The headlines of the last three days for a called company, and whether big news about it just came out."""
+    stories = headlines_about(company, symbol, days=3, limit=limit)
+    return None if stories is None else {"stories": stories, "big_news": any(is_big_news(story) for story in stories)}
 
 
 def archive_path(day: date) -> str:

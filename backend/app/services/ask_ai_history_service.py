@@ -75,6 +75,10 @@ def compact_structured_summary(data: dict[str, Any] | None) -> str | None:
         rows = scan.get("rows") or []
         if rows:
             return f"Previous cross-stock scan: {_compact_rows(rows)}"
+    if mode == "screener" and isinstance(data.get("screener"), dict):
+        names = [str((row.get("stock") or {}).get("symbol") or "") for row in data["screener"].get("rows") or []]
+        if names:
+            return f"Previous list ({data['screener'].get('explanation') or 'shares that fit'}): {', '.join(names)}"
     if mode == "single_backtest" and isinstance(data.get("backtest"), dict):
         summary = data["backtest"].get("summary") or {}
         ticker = data.get("target_stock") or "selected stock"
@@ -190,6 +194,7 @@ def _assistant_data(response: dict[str, Any]) -> dict[str, Any]:
         "target_stock": response.get("target_stock"),
         "backtest": response.get("backtest"),
         "scan": response.get("scan"),
+        "screener": response.get("screener"),
         "suggestions": response.get("suggestions"),
         "strategy_json": response.get("strategy_json"),
         "strategy_alert": response.get("strategy_alert"),

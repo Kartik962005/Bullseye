@@ -62,7 +62,6 @@ from app.services.screener_service import screen_stocks
 from app.services.smart_search_service import smart_search
 from app.services.email_theme import status_page_html
 from app.services.intelligent_screener_service import intelligent_smart_search, run_screen_sql, sector_overview
-from app.services.stock_ai_service import run_stock_ai_search
 from app.services.ask_ai_service import run_ask_ai, movers_snapshot_status
 from app.services.ask_ai_history_service import (
     get_conversation,
@@ -71,7 +70,7 @@ from app.services.ask_ai_history_service import (
     save_turn,
 )
 from app.services.stock_snapshot_service import enrich_metric_rows, get_snapshot_rows, is_snapshot_stale, sector_peer_comparison
-from app.services.strategy_engine import DISCLAIMER as STRATEGY_DISCLAIMER, backtest_nl_strategy, backtest_strategy, strategy_to_dict
+from app.services.strategy_engine import DISCLAIMER as STRATEGY_DISCLAIMER, backtest_nl_strategy
 from app.services.strategy_store import (
     create_strategy as create_ai_strategy,
     delete_strategy as delete_ai_strategy,
@@ -397,12 +396,6 @@ class ScreenerRunRequest(BaseModel):
     sql: str = Field(..., max_length=2000)
 
 
-class StockAiRequest(BaseModel):
-    prompt: str
-    current_ticker: str
-    stocks: list[ScreenerStock] = []
-
-
 class AskAiMessage(BaseModel):
     role: str
     content: str
@@ -538,21 +531,6 @@ async def screener_enrich(request: Request, body: ScreenerEnrichRequest):
             "rows": enrich_metric_rows(body.rows[:120], max_age_hours=None),
             "source": "Supabase stock_snapshot",
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/v1/stock-ai/search")
-@limiter.limit("12/minute")
-async def stock_ai_search(request: Request, body: StockAiRequest):
-    try:
-        stocks = [
-            stock.model_dump() if hasattr(stock, "model_dump") else stock.dict()
-            for stock in body.stocks[:900]
-        ]
-        return run_stock_ai_search(body.prompt, body.current_ticker, stocks)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
