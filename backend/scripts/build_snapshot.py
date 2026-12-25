@@ -8,7 +8,8 @@ Run from backend:
 .github/workflows/daily-snapshot.yml runs it on trading days. GitHub starts that hours
 late, so the day's closes do not wait for it: the web server puts them in the table soon
 after the close (app/services/closing_prices.py). This run then works the prices out again
-from full histories, and asks Yahoo for every company's own figures.
+from full histories, packs five years of prices of the largest companies for testing a rule
+on many shares (app/services/scan_prices.py), and asks Yahoo for every company's own figures.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ REPO_ROOT = BACKEND_ROOT.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.services import scan_prices  # noqa: E402
 from app.services.closing_prices import tell_site  # noqa: E402
 from app.services.daily_signal_engine.market_calendar import IST, last_closed_session  # noqa: E402
 from app.services.data_service import _completed_bars, get_snapshot_fundamentals  # noqa: E402
@@ -314,6 +316,27 @@ def _is_built(row: dict[str, Any] | None, session: date) -> bool:
     return row is not None and has_close_of(row, session) and row.get("source") != CLOSING_SOURCE
 
 
+def _packs_due(session: date) -> bool:
+    """Whether the prices packed for scans stop before this session."""
+    try:
+        return (scan_prices.packed_to() or date.min) < session
+    except Exception as exc:  # noqa: BLE001 - the table does not depend on them
+        print(f"[Snapshot] the prices for scans could not be read: {exc}")
+        return False
+
+
+def _pack_for_scans(stocks: list[dict[str, Any]], stored: dict[str, dict[str, Any]], *, force: bool) -> None:
+    def market_value(stock: dict[str, Any]) -> float:
+        return float((stored.get(stock["ticker"]) or {}).get("market_cap") or 0)
+
+    largest = sorted((stock for stock in stocks if market_value(stock)), key=market_value, reverse=True)[: scan_prices.SHARES]
+    try:
+        packed = scan_prices.pack([stock["ticker"] for stock in largest], newer_than=None if force else scan_prices.packed_to())
+        print(f"[Snapshot] prices for scans: {packed or 'Yahoo has nothing newer'}")
+    except Exception as exc:  # noqa: BLE001 - yesterday's files still serve
+        print(f"[Snapshot] prices for scans left as they are: {exc}")
+
+
 def run_snapshot_build(
     *,
     limit: int | None = None,
@@ -345,7 +368,8 @@ def run_snapshot_build(
         f"and {len(empty)} have no company figures."
     )
     prices_due = force or not whole_table or built < FULL_SESSION_SHARE * len(stocks)
-    if not prices_due and len(empty) < MANY_WITHOUT_FIGURES:
+    packs_due = whole_table and (force or _packs_due(session))
+    if not (prices_due or packs_due) and len(empty) < MANY_WITHOUT_FIGURES:
         print("[Snapshot] nothing to do (--force builds it again)")
         return {"requested": 0, "written": 0, "up_to_date": True}
 
@@ -366,6 +390,9 @@ def run_snapshot_build(
         except ClosesMissing as exc:
             missing = exc
             print(f"[Snapshot] prices left as they are: {exc}")
+
+    if packs_due and not dry_run:
+        _pack_for_scans(stocks, stored, force=force)
 
     # Shares without figures first; the others in a new order each day, in case time runs out.
     due = [stock for stock in stocks if stock["ticker"] in stored and (prices_due or stock["ticker"] in empty)]

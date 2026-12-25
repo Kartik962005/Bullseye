@@ -11,7 +11,7 @@ from unittest import mock
 import pandas as pd
 from postgrest.exceptions import APIError
 
-from app.services import alert_service, ask_ai_service, data_service
+from app.services import alert_service, ask_ai_service, data_service, scan_prices
 from app.services import stock_snapshot_service as snap
 from app.services.daily_signal_engine import market_calendar
 from scripts import build_snapshot as build
@@ -131,9 +131,10 @@ class LastClosedSessionTests(unittest.TestCase):
 
 
 class BuildRun(unittest.TestCase):
-    def run_build(self, now, stored, *, yahoo=(0.98,), built=None, company=lambda stock: figures(), **options):
+    def run_build(self, now, stored, *, yahoo=(0.98,), built=None, company=lambda stock: figures(), packed_to=date.max, **options):
         """One run of the script: `yahoo` is the share of closes it finds at each look,
-        `company` what it answers when asked for a company's figures."""
+        `company` what it answers when asked for a company's figures, `packed_to` the last
+        day of the prices for scans."""
         self.db = FakeSupabase(stock_snapshot=stored)
         self.printed = io.StringIO()
         session = market_calendar.last_closed_session(now).isoformat()
@@ -141,7 +142,10 @@ class BuildRun(unittest.TestCase):
         self.company = mock.Mock(side_effect=company)
         self.sleep = mock.Mock()
         self.tell_site = mock.Mock()
+        self.pack = mock.Mock(return_value={"shares": 100})
         with mock.patch.object(snap, "supabase", self.db), \
+             mock.patch.object(build.scan_prices, "packed_to", mock.Mock(side_effect=[packed_to] * 2)), \
+             mock.patch.object(build.scan_prices, "pack", self.pack), \
              mock.patch.dict("os.environ", {"SUPABASE_SERVICE_ROLE_KEY": "test"}), \
              mock.patch.object(build, "load_frontend_stock_universe", return_value=STOCKS), \
              mock.patch.object(build, "_yahoo_share", side_effect=list(yahoo)), \
@@ -163,7 +167,7 @@ class BuildTests(BuildRun):
     def assert_nothing_done(self, result):
         self.assertTrue(result["up_to_date"])
         self.assertIn("nothing to do", self.printed.getvalue())
-        for call in (self.builder, self.company, self.tell_site):
+        for call in (self.builder, self.company, self.tell_site, self.pack):
             call.assert_not_called()
         self.assertEqual(self.db.writes, [])
 
@@ -238,6 +242,28 @@ class BuildTests(BuildRun):
             with self.assertRaises(build.ClosesMissing):
                 self.run_build(at(28, "23:50"), rows("2026-12-24"), built=built)
             self.assertEqual(self.newest_dates(), {"2026-12-24", "2026-12-01"})
+
+    def test_the_prices_for_scans_follow_the_last_session(self):
+        stored = [{**row, "market_cap": number} for number, row in enumerate(rows("2026-12-24"))]
+        for packed_to in (None, date(2026, 12, 23)):  # never made, or a day old
+            with self.subTest(packed_to=packed_to):
+                self.run_build(at(25, "22:20"), stored, packed_to=packed_to)
+                self.pack.assert_called_once()
+                largest = self.pack.call_args.args[0]
+                self.assertEqual((largest[:2], len(largest)), (["S99.NS", "S98.NS"], 99))  # one has no market value
+                self.assertEqual(self.pack.call_args.kwargs, {"newer_than": packed_to})
+                self.company.assert_not_called()  # there was nothing else to do
+        self.assert_nothing_done(self.run_build(at(25, "22:20"), stored, packed_to=date(2026, 12, 24)))
+        self.run_build(at(25, "22:20"), stored, force=True)
+        self.assertEqual(self.pack.call_args.kwargs, {"newer_than": None})
+
+    def test_the_table_does_not_wait_for_the_prices_for_scans(self):
+        with mock.patch.object(scan_prices, "pack", side_effect=RuntimeError("no answer")):
+            self.assertEqual(self.run_build(at(28, "16:20"), rows("2026-12-24"), packed_to=None)["company_figures"], 100)
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(scan_prices, "packed_to", side_effect=RuntimeError("no answer")):
+            self.assertFalse(build._packs_due(date(2026, 12, 24)))
+        self.run_build(at(28, "16:20"), rows("2026-12-24"), packed_to=None, dry_run=True)
+        self.pack.assert_not_called()
 
     def test_a_few_shares_by_hand_skip_the_checks(self):
         result = self.run_build(at(24, "18:20"), rows("2026-12-24"), yahoo=(), tickers=["S1"], built=rows("2026-12-24")[1:2])
