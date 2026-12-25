@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,13 @@ except Exception:
 
 
 SNAPSHOT_TABLE = "stock_snapshot"
+# What `source` says on a row whose prices came from closing_prices, not from the full build.
+CLOSING_SOURCE = "Yahoo closing prices"
 SNAPSHOT_STALE_HOURS = float(os.getenv("STOCK_SNAPSHOT_STALE_HOURS", "18"))
+# The table holds a session once nine in ten shares carry its close. On a normal
+# day 98% do; the rest are suspended, delisted or did not trade.
+FULL_SESSION_SHARE = 0.9
+_WRITE_TRIES = 4
 _cache: dict[str, Any] = {"ts": 0.0, "rows": []}
 _CACHE_TTL = 300
 
@@ -277,6 +283,24 @@ def snapshot_available() -> bool:
     return supabase is not None
 
 
+def read_stored(columns: str = "*", *, before: date | None = None) -> list[dict[str, Any]]:
+    """Every row as it is stored, without the derived figures; or only those from `before` this session."""
+    if supabase is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    page_size = 1000
+    while True:
+        # In a fixed order: a row saved between two pages would otherwise be read twice or not at all.
+        query = supabase.table(SNAPSHOT_TABLE).select(columns)
+        if before is not None:
+            query = query.lt("latest_date", before.isoformat())
+        response = query.order("ticker").range(len(rows), len(rows) + page_size - 1).execute()
+        page = getattr(response, "data", None) or []
+        rows.extend(page)
+        if len(page) < page_size:
+            return rows
+
+
 def get_snapshot_rows(
     tickers: list[str] | None = None,
     *,
@@ -297,17 +321,7 @@ def get_snapshot_rows(
                     response = supabase.table(SNAPSHOT_TABLE).select("*").in_("ticker", clean[index:index + 100]).execute()
                     rows.extend(getattr(response, "data", None) or [])
             else:
-                rows = []
-                start = 0
-                page_size = 1000
-                while True:
-                    response = supabase.table(SNAPSHOT_TABLE).select("*").range(start, start + page_size - 1).execute()
-                    page = getattr(response, "data", None) or []
-                    rows.extend(page)
-                    if len(page) < page_size:
-                        break
-                    start += page_size
-                rows = _with_derived_fields(rows)
+                rows = _with_derived_fields(read_stored())
                 _cache["rows"] = rows
                 _cache["ts"] = now
             if tickers:
@@ -349,6 +363,44 @@ def is_snapshot_stale(max_age_hours: float = SNAPSHOT_STALE_HOURS) -> bool:
         return True
 
 
+def has_close_of(row: dict[str, Any], session: date) -> bool:
+    """True when the row's prices are from this session's close, or a later one."""
+    return str(row.get("latest_date") or "")[:10] >= session.isoformat()
+
+
+def share_with_close_of(session: date) -> float:
+    """The part of the stored table that holds this session's closing prices.
+
+    Every row counts, not just the newest date: a run cut off half way leaves
+    the new date on some shares and yesterday's prices on the others.
+    """
+    if supabase is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    def count(query) -> int:
+        return query.execute().count or 0
+
+    def rows():
+        return supabase.table(SNAPSHOT_TABLE).select("ticker", count="exact", head=True)
+
+    total = count(rows())
+    return count(rows().gte("latest_date", session.isoformat())) / total if total else 0.0
+
+
+def _write_chunk(chunk: list[dict[str, Any]]) -> None:
+    """One lost connection must not cost the whole run (3 Dec 2026: the table
+    stayed a day old because one of 22 writes timed out)."""
+    for attempt in range(1, _WRITE_TRIES + 1):
+        try:
+            supabase.table(SNAPSHOT_TABLE).upsert(chunk, on_conflict="ticker").execute()
+            return
+        except Exception as exc:
+            if attempt == _WRITE_TRIES:
+                raise
+            print(f"[Snapshot] write {attempt} of {_WRITE_TRIES} failed ({type(exc).__name__}), trying again")
+            time.sleep(2 ** attempt)
+
+
 def upsert_snapshot_rows(rows: list[dict[str, Any]], chunk_size: int = 100) -> int:
     if supabase is None:
         raise RuntimeError("Supabase is not configured.")
@@ -357,7 +409,7 @@ def upsert_snapshot_rows(rows: list[dict[str, Any]], chunk_size: int = 100) -> i
     written = 0
     for index in range(0, len(rows), chunk_size):
         chunk = rows[index:index + chunk_size]
-        supabase.table(SNAPSHOT_TABLE).upsert(chunk, on_conflict="ticker").execute()
+        _write_chunk(chunk)
         written += len(chunk)
     _cache["ts"] = 0.0
     return written

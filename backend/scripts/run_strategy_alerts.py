@@ -3,14 +3,17 @@
 This script is intended for GitHub Actions, not Render. It reads enabled
 strategies and today's stock_snapshot rows from Supabase, writes deduped
 strategy_signals, and sends capped educational emails.
+
+The job can run several times a day. user_strategies.last_run_date holds the
+last session a strategy was done for, so nobody gets the same email twice.
 """
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
-from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -23,11 +26,14 @@ if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
 from app.services.alert_service import _send_email  # noqa: E402
+from app.services.daily_signal_engine.market_calendar import IST, last_closed_session, next_trading_day  # noqa: E402
+from app.services.stock_snapshot_service import FULL_SESSION_SHARE, has_close_of  # noqa: E402
 from app.services.strategy_engine import DISCLAIMER, entry_plan, evaluate_snapshot_row, today_signal_date  # noqa: E402
 
 load_dotenv()
 
 MAX_TRIGGERS = int(os.getenv("STRATEGY_ALERT_MAX_TRIGGERS", "15"))
+MARKET_OPENS = time(9, 15)
 
 
 def _connect():
@@ -67,12 +73,7 @@ def _trigger_score(row: dict[str, Any]) -> float:
 
 
 def _preference_by_user(sb) -> dict[str, dict[str, Any]]:
-    try:
-        rows = _load_all(sb, "notification_preferences")
-        return {str(row.get("user_id")): row for row in rows}
-    except Exception as exc:
-        print(f"[StrategyAlerts] notification_preferences unavailable: {exc}")
-        return {}
+    return {str(row.get("user_id")): row for row in _load_all(sb, "notification_preferences")}
 
 
 def _email_html(strategy: dict[str, Any], signals: list[dict[str, Any]]) -> str:
@@ -101,77 +102,109 @@ def _email_html(strategy: dict[str, Any], signals: list[dict[str, Any]]) -> str:
     )
 
 
-def run(*, dry_run: bool = False, max_triggers: int = MAX_TRIGGERS) -> dict[str, Any]:
+def _save_signals(sb, strategy: dict[str, Any], rows: list[dict[str, Any]], *, dry_run: bool) -> list[dict[str, Any]]:
+    signals = []
+    for row in rows:
+        payload = {
+            "strategy_id": strategy["id"],
+            "user_id": strategy["user_id"],
+            "ticker": row.get("ticker"),
+            "symbol": row.get("symbol"),
+            "signal_date": today_signal_date(row),
+            "entry_plan": entry_plan(row, strategy.get("strategy_json") or {}),
+            "score": _trigger_score(row),
+            "outcome": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if not dry_run:
+            try:
+                sb.table("strategy_signals").upsert(payload, on_conflict="strategy_id,ticker,signal_date").execute()
+            except Exception as exc:
+                # The code only: the full error holds the row with the user's id, and this log is public.
+                print(f"[StrategyAlerts] signal write failed for {row.get('ticker')}: {getattr(exc, 'code', None) or type(exc).__name__}")
+                continue
+        signals.append(payload)
+    return signals
+
+
+def _email_signals(strategy: dict[str, Any], signals: list[dict[str, Any]], email: str, session: date) -> bool:
+    """True once the email is out."""
+    if not os.getenv("RESEND_API_KEY"):
+        print("[StrategyAlerts] RESEND_API_KEY is not set: no email sent")
+        return False
+    subject = f"Bullseye AI Strategy Signals: {strategy.get('name') or 'Daily Alert'}"
+    text = "\n".join([f"{s.get('symbol') or s.get('ticker')}: {s.get('entry_plan')}" for s in signals])
+    result = _send_email(
+        email,
+        subject,
+        text + "\n\n" + DISCLAIMER,
+        html=_email_html(strategy, signals),
+        idempotency_key=f"strategy-{strategy['id']}-{session}",
+    )
+    if result.get("status") != "sent":
+        print("[StrategyAlerts] an email was not sent; the next run tries again (Resend's own log says why)")
+    return result.get("status") == "sent"
+
+
+def run(*, dry_run: bool = False, max_triggers: int = MAX_TRIGGERS, now: datetime | None = None) -> dict[str, Any]:
     sb = _connect()
-    strategies = []
+    now = now or datetime.now(IST)
+    session = last_closed_session(now)
+    result = {"session": session.isoformat(), "strategies": 0, "due": 0, "signals": 0, "emails": 0, "dry_run": dry_run}
+    if now >= datetime.combine(next_trading_day(session), MARKET_OPENS, IST):
+        print(f"[StrategyAlerts] too late for the signals of {session}: they were for this morning's open")
+        return result
     try:
         response = sb.table("user_strategies").select("*").eq("enabled", True).execute()
         strategies = getattr(response, "data", None) or []
+        preferences = _preference_by_user(sb)
     except Exception as exc:
-        print(f"[StrategyAlerts] user_strategies unavailable: {exc}")
-        return {"strategies": 0, "signals": 0, "emails": 0, "error": str(exc)}
+        print(f"[StrategyAlerts] strategies or preferences unavailable: {exc}")
+        return {**result, "error": str(exc)}
 
+    # Each strategy is done once per session, however often the job runs.
+    due = [strategy for strategy in strategies if str(strategy.get("last_run_date") or "") < session.isoformat()]
+    result.update(strategies=len(strategies), due=len(due))
+    if not due:
+        print(f"[StrategyAlerts] nothing to do for the session of {session}")
+        return result
+
+    # Yesterday's prices would give yesterday's signals, sent as new ones.
     snapshots = _load_all(sb, "stock_snapshot")
-    preferences = _preference_by_user(sb)
-    signals_by_user_strategy: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    written = 0
-    emails = 0
+    current = [row for row in snapshots if has_close_of(row, session)]
+    if not current or len(current) < FULL_SESSION_SHARE * len(snapshots):
+        print(f"[StrategyAlerts] the table has the closes of {session} for {len(current)} of {len(snapshots)} shares: nothing sent")
+        return result
 
-    for strategy in strategies:
+    for strategy in due:
         strategy_json = strategy.get("strategy_json") or {}
         candidates = []
-        for row in snapshots:
+        for row in current:
             try:
                 if evaluate_snapshot_row(row, strategy_json):
                     candidates.append(row)
             except Exception:
                 continue
         candidates.sort(key=_trigger_score, reverse=True)
-        for row in candidates[:max(1, max_triggers)]:
-            plan = entry_plan(row, strategy_json)
-            signal_date = today_signal_date(row)
-            payload = {
-                "strategy_id": strategy["id"],
-                "user_id": strategy["user_id"],
-                "ticker": row.get("ticker"),
-                "symbol": row.get("symbol"),
-                "signal_date": signal_date,
-                "entry_plan": plan,
-                "score": _trigger_score(row),
-                "outcome": None,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-            if not dry_run:
-                try:
-                    sb.table("strategy_signals").upsert(payload, on_conflict="strategy_id,ticker,signal_date").execute()
-                    written += 1
-                except Exception as exc:
-                    print(f"[StrategyAlerts] signal write failed for {row.get('ticker')}: {exc}")
-                    continue
-            signals_by_user_strategy[(strategy["user_id"], strategy["id"])].append(payload)
-        if not dry_run:
-            try:
-                sb.table("user_strategies").update({"last_run_date": datetime.now(timezone.utc).date().isoformat()}).eq("id", strategy["id"]).execute()
-            except Exception as exc:
-                print(f"[StrategyAlerts] last_run_date update failed for {strategy.get('id')}: {exc}")
+        signals = _save_signals(sb, strategy, candidates[:max(1, max_triggers)], dry_run=dry_run)
+        result["signals"] += len(signals)
 
-    strategy_by_id = {str(item["id"]): item for item in strategies}
-    for (user_id, strategy_id), signals in signals_by_user_strategy.items():
-        preference = preferences.get(str(user_id)) or {}
-        email = preference.get("email")
-        if not preference.get("daily_stock_email_enabled") or not email:
+        preference = preferences.get(str(strategy["user_id"])) or {}
+        email = preference.get("email") if preference.get("daily_stock_email_enabled") else None
+        if dry_run:
+            if signals and email:
+                print(f"[StrategyAlerts] would send one email with {len(signals)} signals")
             continue
-        strategy = strategy_by_id.get(str(strategy_id)) or {}
-        subject = f"Bullseye AI Strategy Signals: {strategy.get('name') or 'Daily Alert'}"
-        text = "\n".join([f"{s.get('symbol') or s.get('ticker')}: {s.get('entry_plan')}" for s in signals])
-        if dry_run or not os.getenv("RESEND_API_KEY"):
-            print(f"[StrategyAlerts] dry email to user {user_id}: {len(signals)} signals")
-            continue
-        result = _send_email(email, subject, text + "\n\n" + DISCLAIMER, html=_email_html(strategy, signals))
-        if result.get("status") == "sent":
-            emails += 1
+        if signals and email:
+            if not _email_signals(strategy, signals, email, session):
+                continue  # still due
+            result["emails"] += 1
+        try:
+            sb.table("user_strategies").update({"last_run_date": session.isoformat()}).eq("id", strategy["id"]).execute()
+        except Exception as exc:
+            print(f"[StrategyAlerts] last_run_date update failed: {exc}")
 
-    return {"strategies": len(strategies), "signals": written if not dry_run else sum(len(v) for v in signals_by_user_strategy.values()), "emails": emails, "dry_run": dry_run}
+    return result
 
 
 def main() -> None:
@@ -179,6 +212,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-triggers", type=int, default=MAX_TRIGGERS)
     args = parser.parse_args()
+    # Anyone can read this log on GitHub, and the sender's messages name the address.
+    logging.getLogger("app.services.alert_service").setLevel(logging.CRITICAL + 1)
     print(run(dry_run=args.dry_run, max_triggers=args.max_triggers))
 
 

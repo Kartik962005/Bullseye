@@ -229,7 +229,8 @@ class HeavyJobGuardTests(unittest.TestCase):
              mock.patch.object(dts, "_OUTCOME_TRACKED_FOR", None), \
              mock.patch.object(dts, "run_outcome_tracking", side_effect=AssertionError("must not run")), \
              mock.patch.object(dts, "prepare_daily_runs", return_value={"skipped": True}), \
-             mock.patch.object(dts, "process_scheduled_daily_alerts", return_value={}):
+             mock.patch.object(dts, "process_scheduled_daily_alerts", return_value={}), \
+             mock.patch.object(dts.closing_prices, "refresh_if_due", return_value=None):
             result = dts._run_scheduled_tick(force=True)
         self.assertIsNone(result["outcomes"])
 

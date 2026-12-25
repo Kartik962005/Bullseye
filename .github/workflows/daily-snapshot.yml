@@ -3,13 +3,28 @@ name: Daily stock snapshot
 # Builds the full ~2,142-stock `stock_snapshot` table OFF the web server (here on
 # GitHub's runners, which have real RAM and good network) and upserts it into
 # Supabase. The live API only ever READS that table, so it never has to scan the
-# universe itself. Runs after NSE close on weekdays; also runnable on demand.
+# universe itself.
+#
+# GitHub starts scheduled runs five to nine hours late, so the day's closing prices do
+# not wait for this: the server puts them in the table itself by about 16:15 IST
+# (backend/app/services/closing_prices.py). This run then works them out again from full
+# price histories and asks Yahoo for every company's own figures.
+#
+# Three starts, so that one falls between the close and midnight: after midnight Yahoo
+# leaves the last close empty until about 07:30 IST. A run without work ends in a minute.
 
 on:
   schedule:
-    # 11:30 UTC = 17:00 IST, Mon-Fri (NSE closes ~15:30 IST / 10:00 UTC).
+    # 10:37, 13:37 and 17:00 IST, Monday to Friday (NSE closes at 15:30 IST / 10:00 UTC).
+    - cron: "7 5 * * 1-5"
+    - cron: "7 8 * * 1-5"
     - cron: "30 11 * * 1-5"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build the table again even if it is up to date
+        type: boolean
+        default: false
 
 # Avoid overlapping runs if one is slow.
 concurrency:
@@ -20,6 +35,8 @@ jobs:
   build-snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: "1" # log lines appear, with their real times, as they happen
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -42,7 +59,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python scripts/build_snapshot.py
+        run: python scripts/build_snapshot.py ${{ inputs.force && '--force' || '' }}
 
       - name: Run AI strategy alerts
         working-directory: backend

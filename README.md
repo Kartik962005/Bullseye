@@ -216,18 +216,25 @@ steps are at the top of that file.
 | `bullseye-keep-awake` | every 10 min, 06:30–01:20 | stop the free-tier host sleeping |
 | `bullseye-daily-tick` | every 10 min, 15:35–23:25, weekdays | grade the day, build the next calls, send due emails |
 
-GitHub Actions (`.github/workflows/`) builds the snapshot and backs up the rest.
+The tick also puts the day's closing prices of all ~2,100 NSE shares in
+`stock_snapshot`, from 16:10 (`backend/app/services/closing_prices.py`).
+
+GitHub Actions (`.github/workflows/`) builds the full snapshot and backs up the rest.
 Its scheduled runs start hours late or not at all, so nothing should depend on
 their timing.
 
 | Workflow | Schedule | Purpose |
 | --- | --- | --- |
-| `daily-snapshot.yml` | weekdays, 17:00 IST | rebuild `stock_snapshot`, then run saved strategy alerts |
+| `daily-snapshot.yml` | three starts on weekdays, the first late enough does the work | rebuild `stock_snapshot` from full histories, refresh every company's figures, then run saved strategy alerts |
 | `daily-alert-emails.yml` | every 15 min after close, weekdays | backup for `bullseye-daily-tick` |
 | `keep-alive.yml` | every 10 min | backup for `bullseye-keep-awake` |
 
 The evening calls send `ALERT_ADMIN_KEY`, which must match the backend's env var
 exactly. A mismatch is the usual reason emails silently stop.
+
+`python scripts/build_snapshot.py --dry-run` says whether the snapshot is up to
+date; `--force` rebuilds it anyway. It never replaces newer closes with older
+ones, nor a company's figures with nothing when Yahoo refuses to answer.
 
 ## Deploying
 

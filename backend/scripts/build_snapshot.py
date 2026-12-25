@@ -1,16 +1,25 @@
 """Build the public stock_snapshot table from real OHLCV and fundamentals.
 
 Run from backend:
-    python scripts/build_snapshot.py
+    python scripts/build_snapshot.py             # nothing to do if the table is up to date
+    python scripts/build_snapshot.py --dry-run   # says what it would do, writes nothing
+    python scripts/build_snapshot.py --force     # builds it again anyway
+
+.github/workflows/daily-snapshot.yml runs it on trading days. GitHub starts that hours
+late, so the day's closes do not wait for it: the web server puts them in the table soon
+after the close (app/services/closing_prices.py). This run then works the prices out again
+from full histories, and asks Yahoo for every company's own figures.
 """
 
 from __future__ import annotations
 
 import argparse
+import random
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +30,22 @@ REPO_ROOT = BACKEND_ROOT.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.services.data_service import get_snapshot_fundamentals  # noqa: E402
-from app.services.screener_service import _download_ohlcv, _technical_metrics, _ticker_frame  # noqa: E402
+from app.services.closing_prices import tell_site  # noqa: E402
+from app.services.daily_signal_engine.market_calendar import IST, last_closed_session  # noqa: E402
+from app.services.data_service import _completed_bars, get_snapshot_fundamentals  # noqa: E402
+from app.services.screener_service import (  # noqa: E402
+    _download_cache,
+    _download_ohlcv,
+    _technical_metrics,
+    _ticker_frame,
+)
 from app.services.stock_snapshot_service import (  # noqa: E402
+    CLOSING_SOURCE,
+    FULL_SESSION_SHARE,
+    has_close_of,
     load_frontend_stock_universe,
+    read_stored,
+    share_with_close_of,
     upsert_snapshot_rows,
 )
 
@@ -34,6 +55,21 @@ DEFAULT_BATCH_SIZE = 120
 # Yahoo rate-limits the per-ticker .info (quoteSummary) endpoint hard in bulk, so
 # keep fundamentals concurrency low; the lean fetch also paces itself with jitter.
 DEFAULT_FUNDAMENTAL_WORKERS = 4
+# If Yahoo is late with the day's closes, ask again every five minutes for half an hour.
+CLOSE_TRIES = 7
+CLOSE_WAIT_SECONDS = 300
+# Yahoo gives the company figures of some 800 shares at once and after that of about 110 a
+# minute; the rest it refuses. Those go to the back of the queue, after a pause.
+COMPANY_GROUP = 40
+COMPANY_TRIES = 3
+COMPANY_PAUSE_SECONDS = 60
+COMPANY_MINUTES = 35
+# So many shares without any company figure are worth a run of their own.
+MANY_WITHOUT_FIGURES = 50
+
+
+class ClosesMissing(RuntimeError):
+    """Yahoo doesn't have the closing prices of the last session."""
 
 
 def _num(value: Any) -> float | None:
@@ -57,35 +93,34 @@ def _market_cap_values(summary: dict[str, Any]) -> tuple[float | None, float | N
 def _fundamentals_for(stock: dict[str, Any]) -> dict[str, Any]:
     ticker = stock["ticker"]
     try:
-        return get_snapshot_fundamentals(ticker)
+        return get_snapshot_fundamentals(ticker, retries=1)
     except Exception as exc:
         print(f"[Snapshot] fundamentals failed for {ticker}: {exc}")
         return {"ticker": ticker, "company": {}, "summary": {}, "source": "unavailable"}
 
 
-def _snapshot_record(stock: dict[str, Any], metrics: dict[str, Any], fundamentals: dict[str, Any]) -> dict[str, Any]:
+def _symbol(stock: dict[str, Any]) -> str:
+    return stock.get("symbol") or stock["ticker"].replace(".NS", "")
+
+
+def _has_figures(row: dict[str, Any]) -> bool:
+    return any(row.get(name) is not None for name in ("market_cap", "trailing_pe", "price_to_book"))
+
+
+def _company_record(stock: dict[str, Any], fundamentals: dict[str, Any], row: dict[str, Any]) -> dict[str, Any] | None:
+    """The company's own figures for a row that is in the table, or None if Yahoo has none.
+
+    `updated_at` is left out, so it stays: a table saved after the close counts as proof
+    of the newest session (data_service._published_session), and this says nothing of prices.
+    """
     summary = fundamentals.get("summary") or {}
     company = fundamentals.get("company") or {}
     market_cap, market_cap_cr = _market_cap_values(summary)
-    price = _num(metrics.get("latest_close")) or _num(summary.get("current_price"))
-    previous_close = _num(metrics.get("previous_close")) or _num(summary.get("previous_close"))
-    today_open = _num(metrics.get("today_open"))
-    gap_pct = _num(metrics.get("gap_pct"))
-    change_pct = _num(metrics.get("today_return_pct"))
-    if change_pct is None and price is not None and previous_close:
-        change_pct = round(((price - previous_close) / previous_close) * 100, 4)
-    updated_at = datetime.now(timezone.utc).isoformat()
-    return {
+    record = {
         "ticker": stock["ticker"],
-        "symbol": stock.get("symbol") or stock["ticker"].replace(".NS", ""),
-        "name": company.get("name") or stock.get("name"),
-        "sector": company.get("sector") or stock.get("sector"),
-        "price": price,
-        "previous_close": previous_close,
-        "today_open": today_open,
-        "gap_pct": gap_pct,
-        "vwap10": _num(metrics.get("vwap10")),
-        "change_pct": change_pct,
+        "symbol": _symbol(stock),
+        "name": company.get("name") or row.get("name") or stock.get("name"),
+        "sector": company.get("sector") or row.get("sector"),
         "trailing_pe": _num(summary.get("trailing_pe")),
         "forward_pe": _num(summary.get("forward_pe")),
         "price_to_book": _num(summary.get("price_to_book")),
@@ -105,6 +140,27 @@ def _snapshot_record(stock: dict[str, Any], metrics: dict[str, Any], fundamental
         "enterprise_value": _num(summary.get("enterprise_value")),
         "total_cash": _num(summary.get("total_cash")),
         "total_debt": _num(summary.get("total_debt")),
+    }
+    return record if _has_figures(record) else None
+
+
+def _price_record(stock: dict[str, Any], metrics: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Everything in a row that comes from its price history. The company's figures stay as they are."""
+    price = _num(metrics.get("latest_close"))
+    previous_close = _num(metrics.get("previous_close"))
+    change_pct = _num(metrics.get("today_return_pct"))
+    if change_pct is None and price is not None and previous_close:
+        change_pct = round(((price - previous_close) / previous_close) * 100, 4)
+    return {
+        "ticker": stock["ticker"],
+        "symbol": _symbol(stock),
+        "name": row.get("name") or stock.get("name"),
+        "price": price,
+        "previous_close": previous_close,
+        "today_open": _num(metrics.get("today_open")),
+        "gap_pct": _num(metrics.get("gap_pct")),
+        "vwap10": _num(metrics.get("vwap10")),
+        "change_pct": change_pct,
         "rsi14": _num(metrics.get("rsi14")),
         "mfi14": _num(metrics.get("mfi14")),
         "sma20": _num(metrics.get("sma20")),
@@ -123,8 +179,8 @@ def _snapshot_record(stock: dict[str, Any], metrics: dict[str, Any], fundamental
         "latest_volume": _num(metrics.get("latest_volume")),
         "volume_sma20": _num(metrics.get("volume_sma20")),
         "latest_date": str(metrics.get("latest_date") or "")[:10] or None,
-        "source": fundamentals.get("source") or "Yahoo Finance + NSE",
-        "updated_at": updated_at,
+        "source": "Yahoo Finance + NSE",
+        "updated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
@@ -135,7 +191,8 @@ def _technical_rows_for_batch(batch: list[dict[str, Any]], period: str) -> dict[
     for stock in batch:
         ticker = stock["ticker"]
         try:
-            frame = _ticker_frame(download, ticker).dropna()
+            # Today's price is not a close until the session is over.
+            frame = _completed_bars(_ticker_frame(download, ticker).dropna())
             if len(frame) < 60:
                 print(f"[Snapshot] skipped {ticker}: insufficient OHLCV rows ({len(frame)})")
                 continue
@@ -164,34 +221,97 @@ def _technical_rows_for_batch(batch: list[dict[str, Any]], period: str) -> dict[
     return rows
 
 
-def build_snapshot_records(
+def build_price_records(
     stocks: list[dict[str, Any]],
+    stored: dict[str, dict[str, Any]],
     *,
     period: str = DEFAULT_PERIOD,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    fundamental_workers: int = DEFAULT_FUNDAMENTAL_WORKERS,
 ) -> list[dict[str, Any]]:
+    """The price columns of every share, but never older prices than the table already has."""
     records: list[dict[str, Any]] = []
     total = len(stocks)
     for start in range(0, total, batch_size):
         batch = stocks[start:start + batch_size]
         print(f"[Snapshot] OHLCV batch {start + 1}-{start + len(batch)} of {total}")
         technicals = _technical_rows_for_batch(batch, period)
-        if not technicals:
-            continue
-        fundamentals: dict[str, dict[str, Any]] = {}
-        with ThreadPoolExecutor(max_workers=max(1, fundamental_workers)) as executor:
-            future_by_ticker = {executor.submit(_fundamentals_for, stock): stock["ticker"] for stock in batch if stock["ticker"] in technicals}
-            for future in as_completed(future_by_ticker):
-                ticker = future_by_ticker[future]
-                fundamentals[ticker] = future.result()
         for stock in batch:
             ticker = stock["ticker"]
             if ticker not in technicals:
                 continue
-            records.append(_snapshot_record(stock, technicals[ticker], fundamentals.get(ticker) or {}))
-        print(f"[Snapshot] prepared {len(records)} records so far")
+            row = stored.get(ticker) or {}
+            record = _price_record(stock, technicals[ticker], row)
+            if str(record["latest_date"] or "") >= str(row.get("latest_date") or "")[:10]:
+                records.append(record)
     return records
+
+
+def refresh_company_figures(
+    stocks: list[dict[str, Any]],
+    stored: dict[str, dict[str, Any]],
+    *,
+    workers: int = DEFAULT_FUNDAMENTAL_WORKERS,
+) -> int:
+    """Store what Yahoo says of each company: P/E, market value, margins, debt, sector.
+
+    A share that Yahoo refuses keeps the figures it has. They used to be emptied: on
+    24 Dec 2026 a quarter of the table had no P/E, sector or market value that way.
+    """
+    waiting = deque((stock, 1) for stock in stocks)
+    stop = time.time() + COMPANY_MINUTES * 60
+    written = refusals = 0
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        while waiting and time.time() < stop:
+            group = [waiting.popleft() for _ in range(min(COMPANY_GROUP, len(waiting)))]
+            answers = list(pool.map(_fundamentals_for, [stock for stock, _ in group]))
+            records, refused = [], 0
+            for (stock, tries), answer in zip(group, answers):
+                if answer.get("source") == "unavailable":
+                    refused += 1
+                    if tries < COMPANY_TRIES:
+                        waiting.append((stock, tries + 1))
+                elif record := _company_record(stock, answer, stored[stock["ticker"]]):
+                    records.append(record)
+            if records:
+                written += upsert_snapshot_rows(records)
+            refusals += refused
+            if waiting and refused > len(group) / 2:
+                print(f"[Snapshot] company figures: {written} stored, {len(waiting)} to go; Yahoo refuses, waiting a minute")
+                time.sleep(COMPANY_PAUSE_SECONDS)
+    print(f"[Snapshot] company figures stored for {written} of {len(stocks)} shares; Yahoo refused {refusals} times")
+    return written
+
+
+def _yahoo_share(tickers: list[str], session: date) -> float:
+    """The part of these shares whose close of this session Yahoo has right now."""
+    _download_cache.clear()
+    download = _download_ohlcv(tickers, "5d")
+    frames = [_ticker_frame(download, ticker) for ticker in tickers]
+    return sum(not frame.empty and frame["date"].iloc[-1].date() >= session for frame in frames) / len(tickers)
+
+
+def _wait_for_closes(stocks: list[dict[str, Any]], session: date, now: datetime) -> None:
+    """Return once Yahoo has the session's closing prices; raise if they don't come.
+
+    They are there by 16:00 IST, but from midnight to about 07:30 Yahoo leaves the
+    newest close empty again. A build at that hour would put every share back a
+    day, and waiting half an hour would not help.
+    """
+    sample = [stock["ticker"] for stock in stocks[:: max(1, len(stocks) // 100)]]
+    tries = CLOSE_TRIES if now.date() == session else 1
+    for attempt in range(1, tries + 1):
+        share = _yahoo_share(sample, session)
+        print(f"[Snapshot] Yahoo has the closes of {session} for {share:.0%} of {len(sample)} sampled shares")
+        if share >= FULL_SESSION_SHARE:
+            return
+        if attempt < tries:
+            time.sleep(CLOSE_WAIT_SECONDS)
+    raise ClosesMissing(f"Yahoo doesn't have the closing prices of {session}, or the exchange was closed that day.")
+
+
+def _is_built(row: dict[str, Any] | None, session: date) -> bool:
+    """True once this script has worked the row out, not only the evening's quick refresh."""
+    return row is not None and has_close_of(row, session) and row.get("source") != CLOSING_SOURCE
 
 
 def run_snapshot_build(
@@ -202,8 +322,13 @@ def run_snapshot_build(
     batch_size: int = DEFAULT_BATCH_SIZE,
     fundamental_workers: int = DEFAULT_FUNDAMENTAL_WORKERS,
     dry_run: bool = False,
+    force: bool = False,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     started = time.time()
+    now = now or datetime.now(IST)
+    session = last_closed_session(now)
+    whole_table = limit is None and not tickers
     stocks = load_frontend_stock_universe(REPO_ROOT, exchange="NSE")
     if tickers:
         wanted = {ticker.upper() for ticker in tickers}
@@ -211,28 +336,50 @@ def run_snapshot_build(
         stocks = [stock for stock in stocks if stock["ticker"].upper() in wanted or stock["symbol"].upper() in wanted]
     if limit is not None:
         stocks = stocks[:limit]
-    print(f"[Snapshot] building stock_snapshot for {len(stocks)} NSE stocks")
-    records = build_snapshot_records(
-        stocks,
-        period=period,
-        batch_size=batch_size,
-        fundamental_workers=fundamental_workers,
+
+    stored = {str(row["ticker"]): row for row in read_stored()}
+    built = sum(_is_built(stored.get(stock["ticker"]), session) for stock in stocks)
+    empty = {ticker for ticker, row in stored.items() if not _has_figures(row)}.intersection(stock["ticker"] for stock in stocks)
+    print(
+        f"[Snapshot] last closed session: {session:%A} {session}. Of {len(stocks)} shares, {built} are built for it "
+        f"and {len(empty)} have no company figures."
     )
+    prices_due = force or not whole_table or built < FULL_SESSION_SHARE * len(stocks)
+    if not prices_due and len(empty) < MANY_WITHOUT_FIGURES:
+        print("[Snapshot] nothing to do (--force builds it again)")
+        return {"requested": 0, "written": 0, "up_to_date": True}
+
+    written, missing = 0, None
+    if prices_due:
+        try:
+            if whole_table:
+                _wait_for_closes(stocks, session, now)
+            records = build_price_records(stocks, stored, period=period, batch_size=batch_size)
+            current = sum(has_close_of(record, session) for record in records)
+            print(f"[Snapshot] {current} of {len(stocks)} have the closing price of {session}")
+            if whole_table and current < FULL_SESSION_SHARE * len(stocks):
+                raise ClosesMissing(f"Yahoo gave the closing price of {session} for only {current} of {len(stocks)} shares.")
+            if not dry_run:
+                written = upsert_snapshot_rows(records)
+            stored.update({record["ticker"]: {**stored.get(record["ticker"], {}), **record} for record in records})
+            print(f"[Snapshot] prices: {len(records)} rows {'ready' if dry_run else 'stored'} after {time.time() - started:.0f}s")
+        except ClosesMissing as exc:
+            missing = exc
+            print(f"[Snapshot] prices left as they are: {exc}")
+
+    # Shares without figures first; the others in a new order each day, in case time runs out.
+    due = [stock for stock in stocks if stock["ticker"] in stored and (prices_due or stock["ticker"] in empty)]
+    random.Random(session.toordinal()).shuffle(due)
+    due.sort(key=lambda stock: stock["ticker"] not in empty)
     if dry_run:
-        for record in records[:5]:
-            print(
-                "[Snapshot] sample "
-                f"{record['ticker']}: price={record.get('price')} pe={record.get('trailing_pe')} "
-                f"market_cap_cr={record.get('market_cap_cr')} roe={record.get('roe')} "
-                f"debt_to_equity={record.get('debt_to_equity')}"
-            )
-        elapsed = round(time.time() - started, 2)
-        print(f"[Snapshot] dry run prepared {len(records)}/{len(stocks)} rows in {elapsed}s")
-        return {"requested": len(stocks), "prepared": len(records), "written": 0, "elapsed_seconds": elapsed, "dry_run": True}
-    written = upsert_snapshot_rows(records)
-    elapsed = round(time.time() - started, 2)
-    print(f"[Snapshot] upserted {written}/{len(stocks)} rows in {elapsed}s")
-    return {"requested": len(stocks), "written": written, "elapsed_seconds": elapsed}
+        print(f"[Snapshot] dry run: company figures of {len(due)} shares would be asked for; nothing was written")
+        return {"requested": len(stocks), "written": 0, "company_figures": 0, "dry_run": True}
+    figures = refresh_company_figures(due, stored, workers=fundamental_workers)
+    if written or figures:
+        tell_site()
+    if missing and share_with_close_of(session) < FULL_SESSION_SHARE:
+        raise missing
+    return {"requested": len(stocks), "written": written, "company_figures": figures, "elapsed_seconds": round(time.time() - started, 2)}
 
 
 def main() -> None:
@@ -242,17 +389,23 @@ def main() -> None:
     parser.add_argument("--period", default=DEFAULT_PERIOD)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--fundamental-workers", type=int, default=DEFAULT_FUNDAMENTAL_WORKERS)
-    parser.add_argument("--dry-run", action="store_true", help="Build records and print samples without upserting.")
+    parser.add_argument("--dry-run", action="store_true", help="Say what is to do and work out the prices, but write nothing.")
+    parser.add_argument("--force", action="store_true", help="Build even if the table already holds the last session.")
     args = parser.parse_args()
     tickers = [item.strip() for item in args.tickers.split(",") if item.strip()] or None
-    run_snapshot_build(
-        limit=args.limit,
-        tickers=tickers,
-        period=args.period,
-        batch_size=args.batch_size,
-        fundamental_workers=args.fundamental_workers,
-        dry_run=args.dry_run,
-    )
+    try:
+        run_snapshot_build(
+            limit=args.limit,
+            tickers=tickers,
+            period=args.period,
+            batch_size=args.batch_size,
+            fundamental_workers=args.fundamental_workers,
+            dry_run=args.dry_run,
+            force=args.force,
+        )
+    except ClosesMissing as exc:
+        # The table is still on an older day: the workflow must not go on to the alerts.
+        sys.exit(f"[Snapshot] the table has no closes of the last session: {exc}")
 
 
 if __name__ == "__main__":

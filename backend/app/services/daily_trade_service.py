@@ -58,7 +58,7 @@ from app.services.daily_signal_engine.config import (
     horizon_from_signal_type,
     signal_type_for_horizon,
 )
-from app.services import news_service
+from app.services import closing_prices, news_service
 from app.services.data_service import had_no_session
 from app.services.daily_signal_engine.data_ingestion import fetch_price_history, get_symbol_metadata
 from app.services.daily_signal_engine import forecast as forecast_engine
@@ -2479,6 +2479,9 @@ def _run_scheduled_tick(force: bool) -> dict[str, Any]:
         print(f"[DailySignals] preparing runs failed: {exc}")
     emails = process_scheduled_daily_alerts(force=force)
 
+    # After the calls, so the two never compete for the small server.
+    closing = closing_prices.refresh_if_due(now, _last_completed_session(now))
+
     # Last, and once a day: the evening's headlines for every stock, kept so news
     # can be tested later (it is light, but slow: one request per stock).
     news = None
@@ -2489,7 +2492,7 @@ def _run_scheduled_tick(force: bool) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001 - never let the archive break the tick
             print(f"[DailySignals] news archive failed: {exc}")
 
-    return {"prepared": prepared, "emails": emails, "outcomes": outcomes, "news": news}
+    return {"prepared": prepared, "emails": emails, "outcomes": outcomes, "closing_prices": closing, "news": news}
 
 
 _NEWS_ENABLED = os.getenv("NEWS_ARCHIVE_ENABLED", "true").strip().lower() not in {"0", "false", "no"}

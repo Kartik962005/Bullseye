@@ -13,7 +13,11 @@ app/services/price_rescaling.py.
 from __future__ import annotations
 
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+
+IST = timezone(timedelta(hours=5, minutes=30))
+# The market closes at 15:30 IST; Yahoo's closing prices are final by four.
+CLOSE_IS_FINAL = time(16, 0)
 
 NSE_HOLIDAYS: dict[str, str] = {
     # 2026, NSE equity segment (weekday closures only)
@@ -69,6 +73,15 @@ def previous_trading_day(day: date) -> date:
     while not is_trading_day(current):
         current -= timedelta(days=1)
     return current
+
+
+def last_closed_session(now: datetime | None = None) -> date:
+    """The newest trading day whose closing prices are final."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    today = now.date()
+    if is_trading_day(today) and now.time() >= CLOSE_IS_FINAL:
+        return today
+    return previous_trading_day(today)
 
 
 def session_after(start: date, sessions: int) -> date:
