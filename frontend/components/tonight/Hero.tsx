@@ -1,14 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 
 import { SEBI } from '@/components/site/Closing';
 import { Num } from '@/components/site/Num';
 import { Stepper, useAmount } from '@/components/site/Stepper';
 import { Swap } from '@/components/site/Swap';
-import { hueCss } from '@/lib/hues';
+import { hueCss, unpaintPage } from '@/lib/hues';
 import { createSignal, useSignal, type Signal } from '@/lib/signal';
-import { closeOf, isSell, listName, planText, story, tradeOf, verb, type Call, type Tonight } from '@/lib/tonight';
+import { isSell, listName, planText, story, tradeOf, verb, type Call, type Tonight } from '@/lib/tonight';
 import { glide, inr, rupees, weekday, whenIs } from '@/lib/ui';
 import { createHero, goalOf, moveText, type HeroChart } from './hero-chart';
 
@@ -20,7 +20,7 @@ type Read = { close: number; label: string };
  * you scroll, as one trade whose result you can drag. Mounted once per list.
  */
 export function Hero({ tonight, today, target }: { tonight: Tonight; today: string; target: string }) {
-  const { typical, dataDate } = tonight;
+  const { typical } = tonight;
   // Every refresh brings the same calls as a new list; the chart keeps the first.
   const [calls] = useState(tonight.calls);
   const [k, setK] = useState(0);
@@ -32,6 +32,8 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
   const chart = useRef<HeroChart | null>(null);
   const hero = useRef<HTMLElement>(null);
 
+  // Given back before whatever comes next is painted, so that it does not lose its own colour.
+  useLayoutEffect(() => unpaintPage, []);
   useEffect(() => {
     const root = hero.current!;
     const one = <T extends Element = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
@@ -58,9 +60,6 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
     return () => {
       made.end();
       chart.current = null;
-      // The next page brings its own colour.
-      document.documentElement.style.removeProperty('--h');
-      document.documentElement.style.removeProperty('--c');
     };
   }, [calls, priced, reading]);
 
@@ -112,7 +111,8 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
           </h2>
           <div className="side">
             <p key={`b${k}`} className="fresh">
-              {why.rest} {why.model}
+              <span className="more">{why.rest} </span>
+              {why.model}
               {typical ? ` A typical share ${sell ? 'trails' : 'beats'} it on ${sell ? typical : 100 - typical}% of days.` : ''}
               {call.bigNews ? ' It is in the news today, which the model does not read.' : ''}
             </p>
@@ -128,7 +128,7 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
           </div>
         </div>
 
-        <Money call={call} priced={priced} day={dataDate} hero={hero} />
+        <Money call={call} priced={priced} hero={hero} />
 
         <Reading signal={reading} />
         <div className="lab gp">{moveText(call)}</div>
@@ -190,7 +190,7 @@ function Reading({ signal }: { signal: Signal<Read> }) {
 }
 
 /** The last screen: what the trade makes or loses at the price the dot stands at. */
-function Money({ call, priced, day, hero }: { call: Call; priced: Signal<Priced>; day: string | null; hero: React.RefObject<HTMLElement | null> }) {
+function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; hero: React.RefObject<HTMLElement | null> }) {
   const { price, quick } = useSignal(priced);
   const amount = useAmount();
   const trade = tradeOf(call, amount);
@@ -216,7 +216,7 @@ function Money({ call, priced, day, hero }: { call: Call; priced: Signal<Priced>
       <div className="side">
         <p className="pt2">
           {trade.shares
-            ? `${how} at ${inr(price)}. That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} worth ${rupees(trade.value)}, ${sell ? 'sold' : 'bought'} at ${closeOf(day)}, with costs taken off.`
+            ? `${how} at ${inr(price)}. That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} worth ${rupees(trade.value)}, with costs taken off.`
             : `That is more than the ${rupees(amount)} you chose, so there is no trade at this size. Choose a larger amount to see one.`}
         </p>
         <Stepper />

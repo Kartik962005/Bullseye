@@ -61,6 +61,7 @@ export function Stocks({ first, shares, asOf, q = '', sql = '', still }: Props &
   const [chosen, setAsked] = useState<Asked | null | undefined>(sql ? { mode: 'sql', prompt: sql } : undefined);
   const [query, setQuery] = useState(sql);
   const { market, failed, retry } = useMarket();
+  const day = market?.asOf ?? asOf;
   const typed = useDeferredValue(text.trim());
   const found = useMemo(() => (market && typed ? find(market, typed) : null), [market, typed]);
   /** Words the plain rules could not use: only the server can read such a sentence. */
@@ -214,7 +215,7 @@ export function Stocks({ first, shares, asOf, q = '', sql = '', still }: Props &
                 </button>
               </p>
             )}
-            {asOf && <p className="note">Prices and ratios are from the close of {longDay(asOf)}.</p>}
+            {day && <p className="note">Prices and ratios are from the close of {longDay(day)}.</p>}
           </>
         )}
       </section>

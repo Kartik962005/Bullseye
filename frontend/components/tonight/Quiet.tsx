@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { createPlot, type Plot } from '@/components/share/plot';
 import { SEBI } from '@/components/site/Closing';
 import { HeadSync } from '@/components/site/Header';
 import { Num } from '@/components/site/Num';
-import { hueStyle } from '@/lib/hues';
+import { DEFAULT_HUE, hueStyle, paintPage } from '@/lib/hues';
 import type { Tonight } from '@/lib/tonight';
 import { dayMonth, inr, pct, weekday } from '@/lib/ui';
 
@@ -18,6 +18,8 @@ export function Quiet({ title, children, closes }: { title: string; children: Re
   const [at, setAt] = useState<number | null>(null);
   const drawn = Boolean(nifty && nifty.closes.length > 30);
 
+  // The page may have been painted for a call that is over by now.
+  useLayoutEffect(() => paintPage(DEFAULT_HUE), []);
   useEffect(() => {
     if (!drawn || !nifty) return;
     const root = box.current!;
@@ -34,7 +36,7 @@ export function Quiet({ title, children, closes }: { title: string; children: Re
   const last = nifty ? nifty.closes.length - 1 : 0;
   const i = at ?? last;
   return (
-    <section className={`sh quiet${drawn ? '' : ' bare'}`} data-top="" ref={box} style={hueStyle('indigo')}>
+    <section className={`sh quiet${drawn ? '' : ' bare'}`} data-top="" ref={box} style={hueStyle(DEFAULT_HUE)}>
       <HeadSync />
       {drawn && <canvas aria-hidden="true" />}
       <div className="st">

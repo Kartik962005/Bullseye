@@ -6,6 +6,7 @@ import { SharePage } from '@/components/share/SharePage';
 import { hueCss } from '@/lib/hues';
 import { getShare, getTonightForShare } from '@/lib/server/share';
 import { pageMetadata } from '@/lib/site';
+import { passedOver } from '@/lib/tonight';
 
 type Props = { params: Promise<{ ticker: string }> };
 
@@ -40,7 +41,7 @@ export default async function Page({ params }: Props) {
     <>
       {/* The share's colour, there from the first paint. */}
       <style>{`:root{${hueCss(share.hue)}}`}</style>
-      <SharePage share={share} first={called} />
+      <SharePage share={share} first={called} passed={tonight && !called ? passedOver(tonight) : undefined} />
     </>
   );
 }

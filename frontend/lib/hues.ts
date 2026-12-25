@@ -81,4 +81,10 @@ export function paintPage(name: HueName) {
   const root = document.documentElement.style;
   root.setProperty('--h', String(HUES[name][0]));
   root.setProperty('--c', String(HUES[name][1]));
+  return unpaintPage;
+}
+/** Whoever painted the page takes the colour along on leaving: the next page brings its own. */
+export function unpaintPage() {
+  document.documentElement.style.removeProperty('--h');
+  document.documentElement.style.removeProperty('--c');
 }

@@ -6,7 +6,7 @@ import { getScreenBySlug, type RunResult } from '@/app/screens/screen-data';
 import { rowOfScreen, type TableRow } from '@/lib/columns';
 import { fromBackend } from './backend';
 
-/** The shares that pass a ready-made list tonight. Kept for an hour; the table behind it changes once a night. */
+/** The shares that pass a ready-made list tonight. Kept for an hour, or until the table behind it changes. */
 export const getScreenRows = unstable_cache(
   async (slug: string): Promise<{ rows: TableRow[]; asOf: string | null }> => {
     const screen = getScreenBySlug(slug)!;

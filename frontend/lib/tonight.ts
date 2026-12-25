@@ -68,6 +68,11 @@ export const LOOK_BACK = 20;
 
 export const isSell = (call: Pick<Call, 'side'>) => call.side === 'SELL';
 
+/** Enough of a list to tell a share's reader that the share is not on it. */
+export type PassedOver = { target: string; today: string; calls: number; sells: boolean };
+export const passedOver = (list: Tonight): PassedOver | undefined =>
+  list.target && list.calls.length ? { target: list.target, today: list.today, calls: list.calls.length, sells: list.calls.every(isSell) } : undefined;
+
 /** "tomorrow", "today", "on Monday": the session the calls are for. */
 export const sessionWord = (target: string, today: string) => whenIs(target, today);
 

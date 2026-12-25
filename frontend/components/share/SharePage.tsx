@@ -5,7 +5,7 @@ import { ShareLine } from '@/components/site/ShareRow';
 import { Go } from '@/components/site/travel';
 import { sharePath } from '@/lib/market';
 import type { SharePage as Facts } from '@/lib/share-page';
-import { isSell, type Tonight } from '@/lib/tonight';
+import { passedOver, type PassedOver, type Tonight } from '@/lib/tonight';
 import { useClock, useTonight } from '@/lib/tonight-client';
 import { longDay, weekday, whenIs } from '@/lib/ui';
 import { ShareCalls } from './ShareCalls';
@@ -17,13 +17,16 @@ import { ShareStudies } from './ShareStudies';
 import { ShareTop } from './ShareTop';
 
 /** One share: its line, tonight's plan if it was called, its numbers and its accounts. */
-export function SharePage({ share, first }: { share: Facts; first?: Tonight }) {
+export function SharePage({ share, first, passed }: { share: Facts; first?: Tonight; passed?: PassedOver }) {
   const { tonight } = useTonight(first);
   const clock = useClock();
   const { symbol, name, ticker, group, moves, near } = share;
   // A list whose session is over is history, not tonight's calls.
-  const list = tonight?.target && !(clock && tonight.target < clock.sessionDate) ? tonight : null;
+  const ahead = (target: string) => !(clock && target < clock.sessionDate);
+  const list = tonight?.target && ahead(tonight.target) ? tonight : null;
   const call = share.currency === '₹' ? list?.calls.find(c => c.symbol === symbol) : undefined;
+  // The server's page already says so; the browser's own answer then takes over.
+  const over = share.currency !== '₹' || call ? undefined : tonight ? list && passedOver(list) : passed && ahead(passed.target) ? passed : undefined;
 
   return (
     <main id="main" tabIndex={-1}>
@@ -31,7 +34,7 @@ export function SharePage({ share, first }: { share: Facts; first?: Tonight }) {
       {call && list ? (
         <SharePlan key={list.id} call={call} tonight={list} target={list.target!} />
       ) : (
-        list && share.currency === '₹' && list.calls.length > 0 && <NotCalled name={name} list={list} today={clock?.today ?? list.today} />
+        over && <NotCalled name={name} list={over} today={clock?.today ?? over.today} />
       )}
       {group && (
         <section className="wrap rat">
@@ -74,20 +77,19 @@ export function SharePage({ share, first }: { share: Facts; first?: Tonight }) {
   );
 }
 
-function NotCalled({ name, list, today }: { name: string; list: Tonight; today: string }) {
-  const sells = list.calls.every(isSell);
+function NotCalled({ name, list, today }: { name: string; list: PassedOver; today: string }) {
   return (
     <section className="wrap tomorrow">
       <div className="two">
         <h2>
-          No call on {name} for {weekday(list.target!)}
+          No call on {name} for {weekday(list.target)}
         </h2>
         <div>
           <p>
-            Every evening Bullseye reads 200 large shares and calls only the few most likely to {sells ? 'trail' : 'move against'} the market {whenIs(list.target!, today)}. The rest of this page is here for every share.
+            Every evening Bullseye reads 200 large shares and calls only the few most likely to {list.sells ? 'trail' : 'move against'} the market {whenIs(list.target, today)}. The rest of this page is here for every share.
           </p>
           <Go className="lk" href="/">
-            See the {list.calls.length === 1 ? 'one call' : 'calls'} it made
+            See the {list.calls === 1 ? 'one call' : 'calls'} it made
           </Go>
         </div>
       </div>

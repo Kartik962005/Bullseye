@@ -106,9 +106,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
   const { market } = useMarket(Boolean(symbol));
   const share = market?.by.get(symbol);
   const name = symbol ? (share?.name ?? shareName(symbol)) : '';
-  useEffect(() => {
-    if (share) paintPage(hueOf(share));
-  }, [share]);
+  useLayoutEffect(() => (share ? paintPage(hueOf(share)) : undefined), [share]);
 
   // ── The kept chats of someone who is signed in ──────────────────────────
   const { data: chats = [], mutate: loadChats } = useSWR(user ? `chats:${user.id}` : null, listChats, { revalidateOnFocus: false });

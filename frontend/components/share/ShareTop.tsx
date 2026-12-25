@@ -32,12 +32,24 @@ function seriesOf(bars: DayBar[] | undefined, minutes: boolean, last: { price: n
   const dates = kept.map(bar => (minutes ? bar.date : dayOf(bar.date)));
   if (last && !minutes) {
     // The line ends at the price of this moment, not at the last stored close.
-    if (last.day > dates[dates.length - 1]) {
+    const end = dates[dates.length - 1];
+    if (last.day > end) {
       dates.push(last.day);
       closes.push(last.price);
-    } else closes[closes.length - 1] = last.price;
+    } else if (last.day === end) closes[closes.length - 1] = last.price;
   }
   return { closes, dates, minutes };
+}
+
+/** True once something has been waited for so long that the wait needs a word. */
+function useSlow(waiting: boolean, ms = 5000) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setSlow(true), ms);
+    return () => window.clearTimeout(timer);
+  }, [waiting, ms]);
+  return waiting && slow;
 }
 
 /** The first screen of a share: its name, its price, and its line. */
@@ -48,15 +60,15 @@ export function ShareTop({ share }: { share: SharePage }) {
   const clock = useClock();
   const daily = useBars(ticker, '1y');
   const other = useBars(ticker, period.range === '1y' ? null : period.range);
-  const { data: quote } = useSWR<{ price: number | null; change_percent: number | null }>(`/api/v1/quote/${encodeURIComponent(ticker)}`, fetcher, {
+  const { data: quote } = useSWR<{ price: number | null; change_percent: number | null; day?: string | null }>(`/api/v1/quote/${encodeURIComponent(ticker)}`, fetcher, {
     refreshInterval: 45_000,
     errorRetryCount: 2,
   });
 
   const live = typeof quote?.price === 'number' && quote.price > 0 ? quote.price : null;
   const lastBar = daily.data?.length ? dayOf(daily.data[daily.data.length - 1].date) : null;
-  // During a session the newest daily bar can be a few minutes behind the clock.
-  const day = lastBar && clock?.phase === 'open' && currency === '₹' && clock.today > lastBar ? clock.today : lastBar;
+  // The day the price is from. Without it: during a session the newest daily bar can be a few minutes behind the clock.
+  const day = (live !== null && quote?.day) || (lastBar && clock?.phase === 'open' && currency === '₹' && clock.today > lastBar ? clock.today : lastBar);
   const end = useMemo(() => (live !== null && day ? { price: live, day } : null), [live, day]);
 
   const minutes = period.range === '1d';
@@ -107,6 +119,8 @@ export function ShareTop({ share }: { share: SharePage }) {
   }
   const failed = !drawn && Boolean(period.range === '1y' ? daily.error : other.error);
   const empty = !drawn && Boolean(bars) && !series;
+  const waiting = !drawn && !failed && !empty;
+  const slow = useSlow(waiting);
 
   return (
     <section className="sh" data-top="" ref={box} style={hueStyle(share.hue)}>
@@ -125,6 +139,12 @@ export function ShareTop({ share }: { share: SharePage }) {
           <p className="s2">{two || '\u00a0'}</p>
         </div>
       </div>
+      {waiting && (
+        <p className="soon" aria-live="polite">
+          <i />
+          {slow && <span>Fetching the prices. This can take up to a minute.</span>}
+        </p>
+      )}
       {!drawn && (failed || empty) && (
         <p className="nochart">
           {empty ? 'There is no price history for this share.' : 'The chart did not load.'}{' '}

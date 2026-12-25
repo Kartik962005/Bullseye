@@ -13,7 +13,10 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const { slug } = await params;
   const screen = getScreenBySlug(slug);
   if (!screen) return <Retired slug={slug} />;
-  const made = await getScreenRows(slug).catch(() => null);
+  const made = await getScreenRows(slug).catch(error => {
+    console.error(`[lists] ${slug}: the browser has to ask instead:`, error);
+    return null;
+  });
   const near = SCREENS.filter(s => s.category === screen.category && s.slug !== slug)
     .concat(SCREENS.filter(s => s.category !== screen.category))
     .slice(0, 6);

@@ -1,7 +1,7 @@
 import { hueStyle, paintPage } from '@/lib/hues';
 import { createLine, type LineLevel, type LineView } from '@/lib/line';
 import { isSell, LOOK_BACK, type Call } from '@/lib/tonight';
-import { clamp, damp, dayMonth, ease, isStill, lerp, loop, monthName, pct, tabBarHeight, weekday } from '@/lib/ui';
+import { clamp, damp, dayMonth, ease, inr, isStill, lerp, loop, monthName, pct, tabBarHeight, weekday } from '@/lib/ui';
 
 // The chart that fills the first screen. It starts as six months of one share
 // and, as the page is scrolled, closes in on the last days, the plan, and one
@@ -38,6 +38,8 @@ export type HeroEvents = {
 const LOOK = [{ n: 120, x: 0.785 }, { n: 27, x: 0.7 }, { n: 9, x: 0.4 }, { n: 5, x: 0.3 }];
 const LOOK_NARROW = [{ n: 84, x: 0.6 }, { n: 25, x: 0.6 }, { n: 8, x: 0.34 }, { n: 4, x: 0.24 }];
 const INTRO = 1.7;
+/** The room the words of one level need above or below their line. */
+const WORDS = 33;
 
 /** The price that ends the trade well: the target, or the far end of the likely range. */
 export const goalOf = (call: Call) => call.target ?? (isSell(call) ? call.low : call.high);
@@ -52,9 +54,12 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
   let narrow = false;
   let low = false;
   let up = false;
+  let tight = false;
   let side = 0;
   let gutter = 0;
   let bottom = 0;
+  let beside = 18; // from the dot to the price that stands next to it
+  let need = 0; // the widest that price and its day get
   let tops: number[] = [];
   let t = 0;
   let step = -1;
@@ -70,6 +75,8 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
   let readingA = 1;
   let rx: number | null = null;
   let ry = 0;
+  let my: number | null = null;
+  const sides = [-31, -31, -31, -31]; // where each level carries its words, seen from its line
   let ready = false;
 
   const lines: LineLevel[] = [0, 1, 2, 3].map(i => ({ p: 0, a: 0, x0: 0, x1: 0, w: 1.8, dash: i % 2 ? [2, 7] : undefined }));
@@ -86,7 +93,9 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
       const lo = Math.min(...near);
       const hi = Math.max(...near);
       const pad = (hi - lo || 1) * (j > 1 ? 0.07 : 0.02);
-      return { n, xd: side + x * (W - side), xl: low ? side + 30 : -14, lo: lo - pad, hi: hi + pad, top: tops[j], bot: bottom };
+      const wanted = side + x * (W - side);
+      // On the first two screens the price stands to the right of the dot and has to fit there.
+      return { n, xd: j < 2 ? Math.min(wanted, W - gutter - beside - need) : wanted, xl: low ? side + 30 : -14, lo: lo - pad, hi: hi + pad, top: tops[j], bot: bottom };
     });
   };
   const viewAt = (c: Call, at: number): LineView => {
@@ -98,17 +107,27 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
     return { n: Math.exp(lerp(Math.log(a.n), Math.log(b.n), u)), xd: mix('xd'), xl: mix('xl'), lo: mix('lo'), hi: mix('hi'), top: mix('top'), bot: mix('bot') };
   };
 
+  const pen = document.createElement('canvas').getContext('2d')!;
+  const wide = (el: Element, text: string) => {
+    const { fontWeight, fontSize, fontFamily } = getComputedStyle(el);
+    pen.font = `${fontWeight} ${fontSize} ${fontFamily}`;
+    return pen.measureText(text).width;
+  };
   const measure = () => {
     W = document.documentElement.clientWidth;
     H = pin.offsetHeight;
     narrow = W <= 860;
     low = W >= 560 && H < (narrow ? 640 : 540);
     up = narrow && !low;
+    tight = up && H < 620;
     side = low ? Math.round(W * 0.47) : 0;
     gutter = msgs[0].offsetLeft;
-    bottom = H - (narrow ? bar.offsetHeight + tabBarHeight() + (low ? 50 : 58) : low ? 132 : 154);
+    beside = narrow ? 18 : 34;
+    reading.classList.remove('hot');
+    need = Math.ceil(Math.max(...calls.map(c => Math.max(wide(reading.firstElementChild!, inr(c.close)), wide(reading.lastElementChild!, closeLabel(c))))));
+    bottom = H - (narrow ? bar.offsetHeight + tabBarHeight() + (low ? 50 : tight ? 48 : 58) : low ? 132 : 154);
     tops = msgs.map((m, j) =>
-      low ? (narrow ? 74 : 100) : Math.min(bottom - (j && H >= 540 ? 120 : 60), Math.max(narrow ? 0 : H * 0.455, m.offsetTop + m.offsetHeight + (narrow ? 48 : 46))),
+      low ? (narrow ? 74 : 100) : Math.min(bottom - (j && H >= 540 ? (tight ? 84 : 110) : 60), Math.max(narrow ? 0 : H * 0.455, m.offsetTop + m.offsetHeight + (tight ? 40 : narrow ? 48 : 46))),
     );
     line.width = narrow ? 2.6 : 3.2;
     line.r = narrow ? 7 : 8;
@@ -117,6 +136,7 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
     line.left = low ? side + 14 : 26;
     line.size();
   };
+  const closeLabel = (c: Call) => `${weekday(c.dates[c.dates.length - 1])}’s close`;
   const monthsOf = (c: Call) => {
     const out: Array<[number, string]> = [];
     let before = '';
@@ -256,7 +276,7 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
       }
     }
     line.monthA = clamp(1 - t * 2.4);
-    line.monthY = bottom + (narrow ? 38 : 50);
+    line.monthY = bottom + (tight ? 37 : narrow ? 38 : 50);
     line.edge = W - gutter;
     line.hot = hotX !== null && t < 1.3 && intro >= 1 ? line.at(hotX) : -1;
     line.from = backTo(c);
@@ -299,7 +319,7 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
       ty = up ? line.V.top - 33 : bottom + (narrow ? 17 : 29);
       line.mid = up || off ? -999 : tx + rw / 2;
     } else {
-      tx = Math.min(line.dot.x + (narrow ? 18 : 34), W - rw - 14);
+      tx = Math.min(line.dot.x + beside, W - rw - 14);
       ty = line.dot.y - 27;
       line.mid = -999;
     }
@@ -310,22 +330,41 @@ export function createHero(parts: HeroParts, calls: Call[], events: HeroEvents, 
     if (at !== read) {
       read = at;
       const date = c.dates[at];
-      events.read(c.closes[at], at === line.N - 1 ? `${weekday(date)}’s close` : `${weekday(date).slice(0, 3)} ${dayMonth(date)}`);
+      events.read(c.closes[at], at === line.N - 1 ? closeLabel(c) : `${weekday(date).slice(0, 3)} ${dayMonth(date)}`);
     }
 
     const gap = line.gap;
     if (gap.a > 0 && line.q) {
+      // Right of the upright line, halfway along it, and always clear of the price beside the dot:
+      // under it after a rise, over it after a fall, or the other way round where that would leave the chart.
       const y0 = line.y(line.q[line.from]);
       const y1 = line.y(0);
-      const roomy = Math.abs(y1 - y0) > (narrow ? 96 : 116);
-      put(move, line.last.x + (roomy ? 14 : -move.offsetWidth / 2), roomy ? (y0 + y1 - 44) / 2 - 15 : Math.min(y0, y1) - (narrow ? 38 : 46), gap.a);
-    } else put(move, 0, 0, 0);
+      const tall = move.offsetHeight;
+      const middle = (y0 + y1 - tall) / 2;
+      const over = y1 - 27 - tall - 9;
+      const under = y1 - 27 + reading.offsetHeight + 11;
+      const spots = y1 > y0 ? [Math.min(middle, over), under] : [Math.max(middle, under), over];
+      const spot = spots.find(at => at > line.V.top - 34 && at + tall < bottom + (narrow ? 44 : 60)) ?? spots[0];
+      my = my === null ? spot : damp(my, spot, 18, dt);
+      put(move, line.last.x + beside - 1, my, gap.a);
+    } else {
+      my = null;
+      put(move, 0, 0, 0);
+    }
+    // The outer two levels carry their words outside. One between them takes the side with room.
+    const ys = lines.map(v => line.y(v.p));
+    const [high, deep] = [Math.min(ys[0], ys[2]), Math.max(ys[0], ys[2])];
     levels.forEach((el, i) => {
-      // The lowest line carries its words below it, the others above.
-      const under = i < 3 && P[i] === Math.min(P[0], P[2]);
-      put(el, W - gutter - el.offsetWidth, line.y(lines[i].p) + (under ? 8 : -31), A[i]);
+      const outer = i === 0 || i === 2;
+      const [above, below] = [ys[i] - high, deep - ys[i]];
+      const down = outer ? ys[i] === deep : above < WORDS && below > above;
+      const fits = outer || Math.max(above, below) >= WORDS;
+      const to = down ? 8 : -31;
+      sides[i] = A[i] < 0.02 ? to : damp(sides[i], to, 14, dt);
+      put(el, W - gutter - el.offsetWidth, ys[i] + sides[i], fits ? A[i] : 0);
     });
-    put(day, line.last.x + 30, bottom + (narrow ? 25 : 30), clamp((t - 1.6) / 0.4));
+    // On a short phone the dot needs that place once it can be dragged.
+    put(day, line.last.x + 30, bottom + (tight ? 18 : narrow ? 25 : 30), clamp((t - 1.6) / 0.4) * (tight ? clamp(1 - (t - 2.2) / 0.3) : 1));
     grip.style.transform = `translate(${line.dot.x}px,${line.dot.y}px)`;
   };
 

@@ -7,7 +7,7 @@ import type { LiveRecord } from '@/lib/daily-picks';
 import { dayMonth, weekday } from '@/lib/ui';
 
 type Past = { target_date?: string | null; direction?: string | null; setup_type?: string | null; outcome: string; realized_r?: number | null };
-type Row = { date: string; sell: boolean; text: string; made: number | null };
+type Row = { date: string; sell: boolean; right: boolean; edge: number | null; made: number | null };
 
 /** Past calls on this share and how each one ended. Nothing is shown for a share that was never called. */
 export function ShareCalls({ symbol, name, record }: { symbol: string; name: string; record: LiveRecord | null }) {
@@ -24,7 +24,8 @@ export function ShareCalls({ symbol, name, record }: { symbol: string; name: str
     rows.set(key, {
       date: past.target_date,
       sell,
-      text: edge === null ? (past.outcome === 'WIN' ? 'right' : 'wrong') : `${edge >= 0 === sell ? 'trailed' : 'beat'} the market by ${Math.abs(edge).toFixed(1)}%`,
+      right: edge === null ? past.outcome === 'WIN' : edge >= 0,
+      edge,
       made: null,
     });
   }
@@ -37,22 +38,34 @@ export function ShareCalls({ symbol, name, record }: { symbol: string; name: str
   }
   const list = [...rows.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
   if (!list.length) return null;
+  const plans = list.some(row => row.made !== null);
+  const year = list[0].date.slice(0, 4);
   return (
     <section className="wrap rat">
       <h2>Recent calls on {name}</h2>
       <div className="rt">
         {list.map(row => (
-          <div className="pc2" key={`${row.date}${row.sell}`}>
+          <div className={plans ? 'pc2' : 'pc2 two'} key={`${row.date}${row.sell}`}>
             <span>
-              {weekday(row.date)} {dayMonth(row.date, true)}
-              <small>{row.sell ? 'called to trail' : 'called to beat'}</small>
+              {weekday(row.date).slice(0, 3)} {dayMonth(row.date, row.date.slice(0, 4) !== year)}
+              <small>called to {row.sell ? 'trail' : 'beat'}</small>
             </span>
-            <span>{row.text}</span>
-            <b className={row.made === null ? '' : row.made >= 0 ? 'up' : 'dn'}>{row.made === null ? '' : `${row.made >= 0 ? 'made' : 'lost'} ${Math.abs(row.made).toFixed(1)}%`}</b>
+            <span>
+              <b className={row.right ? 'up' : 'dn'}>{row.right ? 'Right' : 'Wrong'}</b>
+              {row.edge !== null && (
+                <>
+                  <i>, it {row.right === row.sell ? 'trailed' : 'beat'} the market</i> by {Math.abs(row.edge).toFixed(1)}%
+                </>
+              )}
+            </span>
+            {plans && <span>{row.made === null ? '' : `the plan ${row.made >= 0 ? 'made' : 'lost'} ${Math.abs(row.made).toFixed(1)}%`}</span>}
           </div>
         ))}
       </div>
-      <p className="note">Each call is graded on the day it was for, from the open to the close, against the average of the 200 shares. The last column is the plan’s result after costs, kept for the last five sessions.</p>
+      <p className="note">
+        Each call is graded on the day it was for, from the open to the close, against the average of the 200 shares.
+        {plans && ' The plan’s own result is after costs, and is shown for the last five sessions.'}
+      </p>
     </section>
   );
 }

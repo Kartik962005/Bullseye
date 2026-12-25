@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
 import useSWR from 'swr';
 
 import { fetcher } from '@/lib/api';
@@ -10,9 +10,9 @@ type Table = { columns: string[]; rows: Array<{ label: string; values: Array<num
 type Fundamentals = { statements?: Record<string, Table | undefined>; company?: { description?: string | null } };
 
 const KINDS = [
-  { id: 'quarterly_results', name: 'By quarter', per: 'quarter' },
-  { id: 'profit_and_loss', name: 'By year', per: 'year' },
-  { id: 'balance_sheet', name: 'What it owns and owes', per: 'year' },
+  { id: 'quarterly_results', name: 'Quarters', per: 'quarter' },
+  { id: 'profit_and_loss', name: 'Years', per: 'year' },
+  { id: 'balance_sheet', name: 'Balance sheet', per: 'year' },
   { id: 'cash_flow', name: 'Cash', per: 'year' },
 ] as const;
 
@@ -60,16 +60,36 @@ const named = (label: string) => WORDS[label] ?? label.split(' ').map((word, i) 
 
 /** Whole amounts are in crore for Indian companies and in millions for US ones; per-share numbers stay as they are. */
 function cell(value: number | null, dollars: boolean) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '–';
   const whole = Math.abs(value) >= 1e5;
   const size = whole ? value / (dollars ? 1e6 : 1e7) : value;
   const digits = !whole || Math.abs(size) < 100 ? 2 : 0;
   return size.toLocaleString(dollars ? 'en-US' : 'en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }).replace('-', '−');
 }
 
+/** Lines where a minus means a loss, so that a bigger number is not a better one. */
+const PROFITS = new Set(['Gross Profit', 'Operating Income', 'EBITDA', 'Normalized EBITDA', 'Pretax Income', 'Net Income', 'Diluted EPS']);
+
+/** How a line moved from the period before. */
+function moved(label: string, now: number | null, before: number | null) {
+  if (typeof now !== 'number' || typeof before !== 'number' || !before) return '–';
+  const size = Math.abs(now) / Math.abs(before) - 1;
+  const digits = Math.abs(size) >= 1 ? 0 : 1;
+  if (now * before > 0 && !(now < 0 && PROFITS.has(label))) return pct(size * 100, digits);
+  if (!PROFITS.has(label)) return '–';
+  if (now * before <= 0) return now >= 0 ? 'to a profit' : 'to a loss';
+  return `${Math.abs(size * 100).toFixed(0)}% ${size > 0 ? 'worse' : 'better'}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "Sep 2026" as a count of months, to see how far apart two columns are. */
+const monthOf = (column = '') => Number(column.slice(-4)) * 12 + MONTHS.indexOf(column.slice(0, 3));
+
 export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: boolean }) {
-  const { data } = useSWR<Fundamentals>(`/api/v1/fundamentals/${encodeURIComponent(ticker)}`, fetcher, { revalidateOnFocus: false, dedupingInterval: 60 * 60_000, errorRetryCount: 2 });
-  const kinds = KINDS.filter(kind => data?.statements?.[kind.id]?.rows?.length);
+  const { data, error, mutate } = useSWR<Fundamentals>(`/api/v1/fundamentals/${encodeURIComponent(ticker)}`, fetcher, { revalidateOnFocus: false, dedupingInterval: 60 * 60_000, errorRetryCount: 2 });
+  const newest = (id: string) => monthOf(data?.statements?.[id]?.columns?.[0]);
+  // Some companies' quarters stopped arriving long ago. A table older than the last year's accounts is left out.
+  const kinds = KINDS.filter(kind => data?.statements?.[kind.id]?.rows?.length && !(kind.per === 'quarter' && newest(kind.id) < newest('profit_and_loss')));
   const [picked, setPicked] = useState<string | null>(null);
   const kind = kinds.find(k => k.id === picked) ?? kinds[0];
   const root = useRef<HTMLElement>(null);
@@ -80,9 +100,27 @@ export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: 
     if (shown && new URLSearchParams(window.location.search).get('view') === 'details') root.current?.scrollIntoView({ block: 'start' });
   }, [shown]);
 
-  if (!kind) return null;
+  if (!kind) {
+    // An answer without accounts leaves no trace; until there is one, the place is kept so that nothing jumps.
+    if (data) return null;
+    return (
+      <section className="wrap rat" ref={root} id="accounts">
+        <h2>The company’s accounts</h2>
+        <p className="late" aria-live="polite">
+          {error ? 'They did not load. ' : 'Loading the accounts.'}
+          {error && (
+            <button type="button" className="lk" onClick={() => void mutate()}>
+              Try again
+            </button>
+          )}
+        </p>
+      </section>
+    );
+  }
   const table = data!.statements![kind.id]!;
   const columns = table.columns.slice(0, 5);
+  // A period can be missing; then the two newest columns say nothing about one step.
+  const compared = monthOf(columns[0]) - monthOf(columns[1]) === (kind.per === 'quarter' ? 3 : 12);
   return (
     <section className="wrap rat" ref={root} id="accounts">
       <h2>The company’s accounts</h2>
@@ -108,38 +146,46 @@ export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: 
           </button>
         ))}
       </div>
-      <div className="fin" tabIndex={0} role="region" aria-label={`${kind.name}, scrolls sideways`}>
+      <div
+        className="fin"
+        key={kind.id}
+        tabIndex={0}
+        role="region"
+        aria-label={`${kind.name}, scrolls sideways`}
+        style={{ '--n': columns.length + Number(compared) } as CSSProperties}
+        onScroll={event => event.currentTarget.classList.toggle('moved', event.currentTarget.scrollLeft > 2)}
+      >
         <table>
           <thead>
             <tr>
               <th scope="col">{dollars ? 'Million dollars' : '₹ crore'}</th>
-              {columns.map(column => (
-                <th scope="col" key={column}>
-                  {column}
-                </th>
+              {columns.map((column, i) => (
+                <Fragment key={column}>
+                  <th scope="col">{column}</th>
+                  {!i && compared && <th scope="col">Change</th>}
+                </Fragment>
               ))}
-              <th scope="col">Against the {kind.per} before</th>
             </tr>
           </thead>
           <tbody>
-            {table.rows.map(row => {
-              const [now, before] = row.values;
-              // A change from a loss to a profit has no sensible percentage.
-              const change = typeof now === 'number' && typeof before === 'number' && before !== 0 && now * before > 0 ? (Math.abs(now) / Math.abs(before) - 1) * 100 : null;
-              return (
-                <tr key={row.label}>
-                  <th scope="row">{named(row.label)}</th>
-                  {columns.map((column, i) => (
-                    <td key={column}>{cell(row.values[i] ?? null, dollars)}</td>
-                  ))}
-                  <td>{change === null ? '' : pct(change, Math.abs(change) >= 100 ? 0 : 1)}</td>
-                </tr>
-              );
-            })}
+            {table.rows.map(row => (
+              <tr key={row.label}>
+                <th scope="row">{named(row.label)}</th>
+                {columns.map((column, i) => (
+                  <Fragment key={column}>
+                    <td>{cell(row.values[i] ?? null, dollars)}</td>
+                    {!i && compared && <td className="chg">{moved(row.label, row.values[0], row.values[1])}</td>}
+                  </Fragment>
+                ))}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
-      <p className="note">From Yahoo Finance. Earnings per share are in {dollars ? 'dollars' : 'rupees'}.</p>
+      <p className="note">
+        {columns.length > 2 && <span className="swipe">Swipe the table for older {kind.per}s. </span>}
+        {compared ? `The change is from the ${kind.per} before. ` : ''}Earnings per share are in {dollars ? 'dollars' : 'rupees'}. From Yahoo Finance.
+      </p>
     </section>
   );
 }

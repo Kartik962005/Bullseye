@@ -1,14 +1,14 @@
 import 'server-only';
 
-import { unstable_cache } from 'next/cache';
+import { revalidateTag, unstable_cache } from 'next/cache';
 
 import { STOCKS } from '@/app/stocks';
 import { openMarket, type Market, type MarketFile } from '@/lib/market';
 import { shareName } from '@/lib/share-names';
 import { fromBackend } from './backend';
 
-// The nightly snapshot of the whole NSE. It is public data, so the server reads
-// it straight from Supabase with the public key; if that fails it asks the
+// The table of the whole NSE after each session. It is public data, so the server
+// reads it straight from Supabase with the public key; if that fails it asks the
 // backend, which reads the same table.
 
 const COLUMNS = {
@@ -36,19 +36,21 @@ type Raw = Record<(typeof COLUMNS)[keyof typeof COLUMNS], string | number | null
 
 const PAGE = 1000;
 
-async function fromSupabase(): Promise<Raw[]> {
+async function ask<T>(query: string): Promise<T[]> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if (!url || !key) throw new Error('Supabase is not configured');
-  const page = async (start: number): Promise<Raw[]> => {
-    const response = await fetch(
-      `${url}/rest/v1/stock_snapshot?select=${Object.values(COLUMNS).join(',')}&order=symbol&limit=${PAGE}&offset=${start}`,
-      // This header only: that is how Supabase's newer public keys are to be sent.
-      { headers: { apikey: key }, cache: 'no-store', signal: AbortSignal.timeout(15000) },
-    );
-    if (!response.ok) throw new Error(`The market table answered ${response.status}`);
-    return response.json();
-  };
+  // This header only: that is how Supabase's newer public keys are to be sent.
+  const response = await fetch(`${url}/rest/v1/stock_snapshot?${query}`, { headers: { apikey: key }, cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`The market table answered ${response.status}`);
+  return response.json();
+}
+
+/** When a price in the table was last written. */
+const writtenAt = async () => (await ask<{ updated_at: string }>('select=updated_at&order=updated_at.desc&limit=1'))[0]?.updated_at;
+
+async function fromSupabase(): Promise<Raw[]> {
+  const page = (start: number) => ask<Raw>(`select=${Object.values(COLUMNS).join(',')}&order=symbol&limit=${PAGE}&offset=${start}`);
   const rows = (await Promise.all([page(0), page(PAGE), page(PAGE * 2)])).flat();
   for (let start = PAGE * 3; rows.length === start; start += PAGE) rows.push(...(await page(start)));
   return rows;
@@ -125,13 +127,34 @@ async function build(): Promise<MarketFile> {
   return { asOf: [...days].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, sectors, rows, others };
 }
 
-/** Rebuilt at most every half hour; if a rebuild fails, the last good table stays. */
-export const marketFile = unstable_cache(build, ['market-table-1'], { revalidate: 1800, tags: ['market'] });
+async function copy() {
+  // The time first, so that it never claims more than the rows show.
+  const written = await writtenAt().catch(() => undefined);
+  return { written, file: await build(), made: Date.now() };
+}
+// Next names a copy after the function's own text, which is a different one in every page's
+// bundle: each page had a copy of its own, and one could be a day behind another.
+copy.toString = () => 'market';
 
-let opened: { file: MarketFile; market: Market } | null = null;
+/** The one copy behind every page: made again every half hour, and at once when the backend has
+ *  written the table (refreshMarket). If a half-hourly one fails, the last good copy stays. */
+const kept = unstable_cache(copy, ['market-table-2'], { revalidate: 1800, tags: ['market'] });
+
+export const marketFile = async (): Promise<MarketFile> => (await kept()).file;
+
+let opened: { made: number; market: Market } | null = null;
 
 export async function getMarket(): Promise<Market> {
-  const file = await marketFile();
-  if (opened?.file.asOf !== file.asOf || opened?.file.rows.length !== file.rows.length) opened = { file, market: openMarket(file) };
-  return opened!.market;
+  const { file, made } = await kept();
+  if (opened?.made !== made) opened = { made, market: openMarket(file) };
+  return opened.market;
+}
+
+/** Throws the copy away, and with it every page made from it, if the table has changed since.
+ *  A company's own figures change without a new time, so an equal time counts for ten minutes only. */
+export async function refreshMarket(): Promise<boolean> {
+  const [now, written] = await Promise.all([kept(), writtenAt()]);
+  if (written === now.written && Date.now() - now.made < 10 * 60_000) return false;
+  revalidateTag('market', { expire: 0 });
+  return true;
 }

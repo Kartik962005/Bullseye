@@ -126,7 +126,11 @@ const amount = (v: number) => {
   return v < 0 ? `−${text}` : text;
 };
 const gauge = (v: number, low: number, high: number) => (v < low ? 'That is low: it has been sold hard.' : v > high ? 'That is high: it has run up fast.' : 'That is in the middle, neither stretched nor sold out.');
-const against = (now: number, line: number | null, name: string) => (line === null ? null : `${one(Math.abs(now / line - 1) * 100)}% ${now >= line ? 'above' : 'below'} ${name}`);
+const against = (now: number, line: number | null, name: string) => {
+  if (line === null) return null;
+  const gap = one(Math.abs(now / line - 1) * 100);
+  return gap === '0.0' ? `level with ${name}` : `${gap}% ${now >= line ? 'above' : 'below'} ${name}`;
+};
 
 type Maker = { id: string; name: string; make: (bars: Full) => Study };
 

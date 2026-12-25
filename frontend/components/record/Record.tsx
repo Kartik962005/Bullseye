@@ -21,6 +21,10 @@ export function Record({ first }: { first: Tonight }) {
   const { tonight, failed } = useTonight(first);
   const { record, tested, names, model } = tonight ?? first;
   const sessions = record?.sessions ?? [];
+  // Every bar fits its row: the line between lost and made stands where the biggest loss and the biggest gain leave it.
+  const all = sessions.flatMap(session => session.calls.map(call => madeBy(call) ?? 0));
+  const lost = Math.max(0, ...all.map(v => -v));
+  const span = lost + Math.max(0, ...all) || 1;
   return (
     <main id="main" tabIndex={-1}>
       <section className="wrap rd">
@@ -33,9 +37,9 @@ export function Record({ first }: { first: Tonight }) {
         <Counted tested={tested} since={(model && FIRST_SESSION[model]) || null} />
       </section>
       {sessions.length > 0 && (
-        <section className="wrap sessions">
+        <section className="wrap sessions" style={{ '--zero': `${((lost / span) * 100).toFixed(1)}%` } as CSSProperties}>
           {sessions.map(session => (
-            <Session key={session.date} session={session} names={names} top={Math.max(0.1, ...sessions.flatMap(s => s.calls.map(c => Math.abs(c.plan_pct ?? 0))))} />
+            <Session key={session.date} session={session} names={names} span={span} />
           ))}
         </section>
       )}
@@ -84,9 +88,12 @@ function verdict(session: ScoredSession) {
   return typeof average === 'number' ? `${fell} A call ${average >= 0 ? 'made' : 'lost'} ${size(average)} on average.` : fell;
 }
 
-const ENDED: Partial<{ [plan in NonNullable<GradedCall['plan']>]: string }> = { stopped: ', stopped', target: ', target hit' };
+const ENDED: Partial<{ [plan in NonNullable<GradedCall['plan']>]: string }> = { stopped: 'stopped', target: 'target hit' };
 
-function Session({ session, names, top }: { session: ScoredSession; names: Record<string, string>; top: number }) {
+/** What a call made as planned, or null if it could not be traded. */
+const madeBy = (call: GradedCall) => (call.plan !== 'skipped' && typeof call.plan_pct === 'number' ? call.plan_pct : null);
+
+function Session({ session, names, span }: { session: ScoredSession; names: Record<string, string>; span: number }) {
   const calls = [...session.calls].sort((a, b) => (b.plan_pct ?? -Infinity) - (a.plan_pct ?? -Infinity));
   return (
     <div className="ses">
@@ -98,16 +105,16 @@ function Session({ session, names, top }: { session: ScoredSession; names: Recor
       </div>
       <div>
         {calls.map(call => {
-          const made = call.plan !== 'skipped' && typeof call.plan_pct === 'number' ? call.plan_pct : null;
+          const made = madeBy(call);
           const move = call.move_pct;
           return (
             <Go key={`${call.symbol}${call.direction}`} className="rw" href={sharePath(call.symbol)}>
               <span className="nm">{names[call.symbol] ?? call.symbol}</span>
               <span className="mv">
                 {typeof move === 'number' ? `${move < 0 ? 'fell' : 'rose'} ${size(move, 1)}` : ''}
-                {call.plan ? (ENDED[call.plan] ?? '') : ''}
+                {call.plan && ENDED[call.plan] && <i>{ENDED[call.plan]}</i>}
               </span>
-              <span className="bl">{made !== null && <i className={made >= 0 ? 'w' : 'l'} style={{ '--v': `${((Math.abs(made) / top) * 68).toFixed(1)}%` } as CSSProperties} />}</span>
+              <span className="bl">{made !== null && <i className={made >= 0 ? 'w' : 'l'} style={{ '--v': `${((Math.abs(made) / span) * 100).toFixed(1)}%` } as CSSProperties} />}</span>
               {made === null ? <span className="sk">not traded</span> : <b className={made >= 0 ? 'up' : 'dn'}>{pct(made, 1)}</b>}
             </Go>
           );

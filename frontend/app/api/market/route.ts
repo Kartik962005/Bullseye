@@ -1,16 +1,19 @@
+import { isBuilding } from '@/lib/server/backend';
 import { marketFile } from '@/lib/server/market';
 
-// The market table for search and the Stocks page. The table itself is cached
-// on the server; these headers let the CDN answer most visitors.
-export const dynamic = 'force-dynamic';
+// The market table for search and the Stocks page. It is kept like a page, and
+// thrown away together with the pages when the table changes, so what a page
+// shows first and what the browser then loads are always of the same day.
+export const dynamic = 'force-static';
+export const revalidate = 1800;
 
 export async function GET() {
   try {
-    return Response.json(await marketFile(), {
-      headers: { 'Cache-Control': 'public, max-age=300, s-maxage=1800, stale-while-revalidate=86400' },
-    });
+    return Response.json(await marketFile());
   } catch (error) {
+    // A failure later on keeps the last good answer; only a build has to go on without one.
+    if (!isBuilding()) throw error;
     console.error('[market]', error);
-    return Response.json({ error: 'The market table did not load. Please try again in a minute.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+    return Response.json({ error: 'The market table did not load. Please try again in a minute.' }, { status: 503 });
   }
 }

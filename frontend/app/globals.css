@@ -82,7 +82,7 @@ input { caret-color: var(--tint) }
 
 /* ---------- tonight: the chart ---------- */
 .hero { position: relative; height: 480vh }
-.pin { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; color: #fff; isolation: isolate; --ring: #fff; background: oklch(var(--L) calc(var(--c) * var(--m)) var(--h)) }
+.pin { position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden; color: #fff; isolation: isolate; --ring: #fff; background: oklch(var(--L) calc(var(--c) * var(--m)) var(--h)); container: pin / size }
 .fields, .f { position: absolute; inset: 0; z-index: -1 }
 .f { background: oklch(var(--L) calc(var(--c) * var(--m)) var(--h)) }
 .pin canvas, .sh canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
@@ -282,7 +282,7 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .tk { position: absolute; top: 42px; width: 2px; height: 18px; margin-left: -1px; background: var(--ink) }
 .tk span { position: absolute; left: 50%; top: 32px; transform: translateX(-50%); white-space: nowrap; text-align: center; line-height: 1.35; font-size: 16px }
 .tk b { display: block; font-weight: 500; font-variant-numeric: tabular-nums } .tk small { color: var(--soft) }
-.tk.first span { left: 0; transform: none; text-align: left } .tk.last span { left: auto; right: 0; transform: none; text-align: right }
+.tk:is(.first, .mid, .begins) span { left: 0; transform: none; text-align: left } .tk:is(.last, .ends) span { left: auto; right: 0; transform: none; text-align: right }
 .knob { position: absolute; left: -30px; top: 21px; width: 60px; height: 60px; border-radius: 50%; touch-action: none; cursor: grab } .knob:active { cursor: grabbing }
 .knob::before { content: ""; position: absolute; inset: 15px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 7px var(--wash); transition: transform .2s var(--out) } .knob:active::before { transform: scale(1.14) }
 .rat { padding-block: clamp(88px, 10vw, 152px) 0 }
@@ -299,7 +299,7 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .near { padding-block: clamp(88px, 10vw, 152px) clamp(96px, 11vw, 176px) }
 .near .rows { margin-top: 32px }
 .near .rows > * + * { border-top: 0 }
-.pc2 { display: grid; grid-template-columns: minmax(0, 1fr) 236px 140px; gap: 16px; align-items: center; min-height: 60px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums } .pc2 > :nth-child(n + 2) { text-align: right }
+.pc2 { display: grid; grid-template-columns: minmax(0, 1fr) auto 176px; gap: 16px; align-items: center; min-height: 60px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums } .pc2 > :nth-child(n + 2) { text-align: right }
 
 /* ---------- all shares ---------- */
 .fd { padding-block: clamp(116px, 18vh, 190px) 0 } .fd h1 { font-size: clamp(38px, min(5.3vw, 9vh), 92px) }
@@ -318,6 +318,8 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .tb tbody tr { cursor: pointer; transition: background-color .14s }
 .sn { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 50px; text-align: left; text-decoration: none }
 .sn .pt { flex: none }
+/* A long name takes a second line; it is never cut. */
+.sn .nm { display: flex; flex-wrap: wrap; column-gap: 10px; padding-block: 6px; line-height: 1.3; white-space: normal } .sn .nm small { margin: 0 }
 .mr { margin-top: 28px; min-height: 52px; padding: 0 24px; border: 1.5px solid var(--rule); border-radius: 10px; font-weight: 600; transition: transform .16s var(--out), border-color .16s } .mr:active { transform: scale(.98) }
 .none { padding: 40px 0; font-size: 18px; color: var(--soft) }
 
@@ -327,8 +329,8 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .ses { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 24px 64px; padding-block: 34px; border-top: 1px solid var(--rule) }
 .ses h2 { font-size: 30px; letter-spacing: -.028em; line-height: 1.15 } .ses > div > p { margin-top: 10px; color: var(--soft); max-width: 30ch }
 .rw { display: grid; grid-template-columns: minmax(0, 1fr) 168px minmax(120px, 1.1fr) 84px; gap: 18px; align-items: center; width: 100%; min-height: 48px; text-align: left; font-variant-numeric: tabular-nums; border-radius: 8px }
-.rw { text-decoration: none } .rw .mv, .rw .sk { color: var(--soft) } .rw .sk { text-align: right; font-size: 15px } .rw > b { text-align: right; font-weight: 500 }
-.bl { position: relative; height: 10px } .bl i { position: absolute; top: 0; bottom: 0; width: var(--v) } .bl .w { left: 30%; background: var(--up); border-radius: 0 3px 3px 0 } .bl .l { right: 70%; background: var(--down); border-radius: 3px 0 0 3px }
+.rw { text-decoration: none } .rw .mv, .rw .sk { color: var(--soft) } .rw .sk { text-align: right; font-size: 15px } .rw > b { text-align: right; font-weight: 500 } .rw .nm { white-space: normal; line-height: 1.25 } .mv i { font-style: normal } .mv i::before { content: ", " }
+.bl { position: relative; height: 10px } .bl i { position: absolute; top: 0; bottom: 0; width: max(2px, var(--v)) } .bl .w { left: var(--zero); background: var(--up); border-radius: 0 3px 3px 0 } .bl .l { right: calc(100% - var(--zero)); background: var(--down); border-radius: 3px 0 0 3px }
 
 /* ---------- the end of a page ---------- */
 .end { position: relative; padding-block: clamp(120px, 13vw, 208px) 34px; background: oklch(var(--L) calc(var(--c) * var(--m)) var(--h)); color: #fff; --ring: #fff }
@@ -360,7 +362,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 @keyframes vout { to { opacity: 0 } } @keyframes vin { from { opacity: 0 } }
 
 /* ---------- smaller screens ---------- */
-@media (max-width: 1180px) { .tb .k-dy { display: none } .top nav { margin-left: 36px; gap: 28px } .tools { gap: 20px } }
+@media (max-width: 1180px) { .ses { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 24px 40px } .rw { grid-template-columns: minmax(0, 1.5fr) 150px minmax(80px, 1fr) 72px } .tb .k-dy { display: none } .top nav { margin-left: 36px; gap: 28px } .tools { gap: 20px } }
 @media (max-width: 1060px) { .strip { gap: 24px } .strip h3 { font-size: 22px } .msg { grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 32px } .tb :is(.k-pb, .k-ret1m) { display: none } .names { --beside: 310px } .names:not([hidden]) + .sebi { max-width: 286px } .sebi { max-width: 34ch; text-align: right; line-height: 1.35 } }
 @media (max-width: 860px) {
   :root { --tabs: calc(64px + env(safe-area-inset-bottom, 0px)) }
@@ -369,7 +371,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   .tabs { position: fixed; z-index: 30; inset: auto 0 0; display: grid; grid-template-columns: repeat(5, 1fr); height: var(--tabs); padding-bottom: env(safe-area-inset-bottom, 0px); background: var(--paper); color: var(--soft); border-top: 1px solid var(--rule); transition: background-color .2s, color .2s, border-color .2s }
   .tabs :is(a, button) { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 500 13px/1.2 var(--text); text-decoration: none } .tabs svg { width: 25px; height: 25px; stroke-width: 1.8 } .tabs .fl { display: inline; fill: currentColor; stroke: none } .tabs :is(a, button):active svg { transform: scale(.9) } .tabs svg { transition: transform .16s var(--out) }
   .tabs [aria-current] { color: var(--ink) } .tabs.over { background: oklch(calc(var(--L) - .045) calc(var(--c) * var(--m)) var(--h)); border-color: transparent; color: rgb(255 255 255 / .74); --ring: #fff } .tabs.over [aria-current] { color: #fff }
-  .msg { inset: 78px var(--edge) auto; grid-template-columns: minmax(0, 1fr); gap: 16px } h1, .msg h2 { font-size: clamp(28px, min((100vw - 40px) / 8.9, 7vh), 62px) } .side p { font-size: 17px } .acts { margin-top: 16px } .pl .num { font-size: 1.25em }
+  .msg { inset: 78px var(--edge) auto; grid-template-columns: minmax(0, 1fr); gap: 16px } h1, .msg h2 { font-size: clamp(28px, min((100vw - 40px) / 9.5, 7vh), 62px); font-size: clamp(28px, min((100vw - 40px) / 9.5, 7svh), 62px) } .side p { font-size: 17px } .acts { margin-top: 16px } .pl .num { font-size: 1.25em }
   .bar { inset: auto var(--edge) calc(var(--tabs) + 10px); flex-direction: column; align-items: stretch; gap: 0 } .who { gap: clamp(14px, 5.2vw, 26px) } .who button { min-height: 46px; font-size: 17px } .names { --gap: clamp(14px, 4.4vw, 26px); --beside: 0px; --most: 17px } .names:not([hidden]) + .sebi { max-width: none } .sebi { max-width: none; text-align: left; font-size: 13.5px }
   .rdg .num, .rdg.hot .num { font-size: 25px } .lab { font-size: 15px } .gp { font-size: 25px } .amt { margin-top: 12px; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px } .stp .num { min-width: 78px; font-size: 20px }
   .three-h { flex-direction: column; align-items: flex-start; gap: 12px } .trio { --cols: 1 !important } .tri { min-height: 0; padding: 30px var(--edge) 28px !important } .tri .sk { padding-block: 26px }
@@ -377,22 +379,25 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   .now i { left: -35px; top: 6px } .now span { display: none } .nowp { display: block }
   .two { grid-template-columns: minmax(0, 1fr); gap: 18px } .bars { margin-top: 32px } .bg { gap: 10px; height: 260px } .gd { font-size: 14px } .gd s { display: none } .gb i { left: 10%; right: 10% } .bt { min-height: 3em; font-size: 17px }
   .sets { margin-top: 28px } .sets li { grid-template-columns: minmax(0, 1fr) auto 52px; gap: 4px 14px; padding-block: 16px } .sets .tr { grid-column: 1 / -1; order: 3; margin-top: 8px }
-  .try { flex-wrap: nowrap; gap: 0 22px; margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge); overflow-x: auto; scrollbar-width: none } .try::-webkit-scrollbar { display: none } .try button { flex: none }
+  .ask + .try { gap: 0 22px } .ask + .try button { font-size: 16px } .ask + .try button:nth-child(n + 5) { display: none }
   .ask input { height: 68px; padding-left: 38px } .ask svg { width: 25px; height: 25px; margin-top: -12px }
   .hit { grid-template-columns: 10px minmax(0, 1fr) auto; gap: 0 12px } .hit .pt { grid-row: 1 / 3 } .hit .nm { grid-row: 1 / 3; line-height: 1.3 } .hit .nm small { display: block; margin: 2px 0 0 } .hit .pr { grid-column: 3 } .hit .dy { grid-column: 3; font-size: 15px }
   .sh { height: calc(100svh - var(--tabs)); min-height: 520px } .st { inset: 76px var(--edge) auto; flex-direction: column; gap: 18px } .bare .st { padding-top: 92px } .spx { text-align: left } .st h1 + p { margin-top: 8px; font-size: 17px } .spx p { margin-top: 8px; font-size: 17px } .sh .bar { bottom: 10px } .sh.bare { height: auto; padding-bottom: 56px }
-  .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 16px; margin-top: 32px } .calc { margin: 40px calc(var(--edge) * -1) 0; border-radius: 0; padding: 32px var(--edge) 20px } .ct { flex-direction: column; align-items: stretch; gap: 18px } .ct .amt { flex-direction: row; align-items: center; text-align: left } .tk.mid span { display: none }
+  .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 16px; margin-top: 32px } .calc { margin: 40px calc(var(--edge) * -1) 0; border-radius: 0; padding: 32px var(--edge) 20px } .ct { flex-direction: column; align-items: stretch; gap: 18px } .ct .amt { flex-direction: row; align-items: center; text-align: left } .tk.mid span { display: none } .tk.begins span { left: 50%; transform: translateX(-50%); text-align: center }
   .rt { margin-top: 24px } .rt .rh { display: none } .rt li { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding-block: 16px } .rk { grid-column: 1 / -1; order: 4 } .rm { grid-column: 1 / -1; text-align: left; font-size: 15px; order: 3 } .rm::before { content: "Middle of the group " }
   .fd, .rd { padding-top: 92px } .lh { flex-direction: column; align-items: stretch } .sels { display: flex; gap: 10px } .srt { display: flex !important } .sels .sel { flex: 1 1 0; min-width: 0; position: relative } .sel span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } .sel select { width: 100%; max-width: none; text-overflow: ellipsis }
   .tb thead { display: none } .tb, .tb tbody { display: block } .tb tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; min-height: 72px; border-bottom: 1px solid var(--rule) }
   .tb tbody :is(th, td) { height: auto; padding: 0; border: 0; width: auto } .tb tbody th { grid-row: 1 / 3; min-width: 0 } .tb tbody td { display: none; grid-column: 2 } .tb tbody td.k-price { display: block; align-self: end } .tb tbody td.main { display: block; align-self: start; font-size: 15px } .tb tbody td.main[data-label] { color: var(--soft) } .tb tbody td.main[data-label]::before { content: attr(data-label) " " }
-  .sn .nm { line-height: 1.3; white-space: normal } .sn .nm small { display: block; margin: 2px 0 0 }
+  .sn .nm { display: block; padding-block: 0 } .sn .nm small { display: block; margin: 2px 0 0 }
   .ses { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-block: 28px } .rw { grid-template-columns: minmax(0, 1fr) auto 66px; gap: 10px } .bl { display: none }
-  .pc2 { grid-template-columns: minmax(0, 1fr) auto 76px }
+  .pc2 { grid-template-columns: minmax(0, 1fr) auto; gap: 0 14px; padding-block: 11px } .pc2 > :first-child { grid-row: 1 / 3 } .pc2 > :nth-child(3) { grid-column: 2; font-size: 15px } .pc2 > :nth-child(2):is(:last-child, :has(+ :empty)) { grid-row: 1 / 3 } .pc2 > :empty { display: none }
   .mail { flex-direction: column } .mail .btn, .mail input { width: 100%; flex: none } .ft { flex-direction: column; align-items: flex-start; font-size: 14px }
   #find { width: 100vw; max-width: 100vw; margin: 0; border-radius: 0 0 18px 18px; max-height: 100dvh } #fq { font-size: 18px; height: 64px } .fb { padding-left: 20px } #fn { padding-inline: 20px } #fl { padding-inline: 8px } .win { width: 100vw; max-width: 100vw; max-height: 100dvh; margin: 0; border-radius: 0 0 18px 18px } .wh { padding: 14px 8px 0 20px } .wh h2 { font-size: 26px } .wb { padding: 10px 20px 24px } .set select { max-width: 52vw }
 }
-@media (max-width: 860px) and (max-height: 700px) { .acts { display: none } .side p { font-size: 16px; line-height: 1.42 } }
+/* Short phones: less text, so the chart keeps its room. Measured on the pinned screen itself, because
+   the height of the window changes when the browser's own bars slide away. */
+@container pin (max-width: 860px) and (max-height: 700px) { .acts { display: none } .side p { font-size: 16px; line-height: 1.42 } .pl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .26em } }
+@container pin (max-width: 559px) and (max-height: 619px) { .msg { top: 70px; gap: 12px } .msg :is(h1, h2) { font-size: clamp(26px, min((100vw - 40px) / 9.5, 6.2cqh), 62px) } .side p { font-size: 15px; line-height: 1.4 } .more { display: none } .amt { margin-top: 8px } }
 /* short windows: a phone held sideways */
 @media (max-height: 539px) { .msg:has(h1) .side p, .pt2 { display: none } }
 @media (max-height: 539px) and (max-width: 559px) { .hero .amt { display: none } }
@@ -426,6 +431,8 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 .s2 { margin-top: 2px !important }
 .thin { display: none }
 .nochart { position: absolute; inset: 52% var(--edge) auto; font-size: 18px }
+/* the price line before its prices are here */
+.soon { position: absolute; inset: 58% 4.5% auto 0; height: 2.6px; border-radius: 3px; background: rgb(255 255 255 / .34); animation: vin .4s .35s ease-out both } .soon i { position: absolute; right: -7px; top: -6px; width: 14px; height: 14px; border-radius: 50%; background: #fff; animation: breathe 1.1s ease-in-out infinite alternate } .soon span { position: absolute; left: var(--edge); right: 0; top: 26px; font-size: 16px; text-wrap: balance }
 .nowline { margin-top: 28px; font-size: 18px; font-weight: 600; color: var(--tint) }
 .how, .newsl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr); gap: 16px 64px; margin-top: 72px }
 .how h3, .newsl h3 { font: 400 clamp(24px, 2.3vw, 36px)/1.15 var(--disp); letter-spacing: -.028em }
@@ -445,18 +452,32 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 .sm { position: relative; height: 30px; margin-right: 44px; font-size: 14px; color: var(--soft) } .sm span { position: absolute; top: 8px; transform: translateX(-50%) }
 .sk2 { display: flex; flex-wrap: wrap; gap: 4px 28px; margin-top: 12px; color: var(--soft); font-variant-numeric: tabular-nums } .sk2 b { color: var(--ink) }
 .tabs2 { margin-top: 30px } .tabs2 i { background: var(--tint) }
-.fin { margin-top: 14px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin }
-.fin table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums }
-.fin th, .fin td { height: 54px; padding: 0 0 0 28px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; font-weight: 400 }
-.fin thead th { color: var(--soft); font-size: 15px } .fin tr > :first-child { position: sticky; left: 0; padding-left: 0; padding-right: 12px; text-align: left; background: var(--paper) } .fin td:nth-child(2) { font-weight: 500 } .fin td:last-child { color: var(--soft) }
+/* The accounts. When they are wider than the screen the names stay put and the periods stop in whole
+   columns beside them, so no number is ever read with its first digits covered. */
+.fin { --in: 0px; --own: calc(var(--in) + 160px); margin-top: 14px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; container: fin / inline-size }
+.fin table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums }
+.fin th, .fin td { height: 54px; padding: 0 0 0 10px; border-bottom: 1px solid var(--rule); text-align: right; white-space: nowrap; font-weight: 400 }
+.fin thead th { color: var(--soft); font-size: 15px } .fin thead th:last-child { width: calc((70cqw - var(--in)) / var(--n) + var(--in)) } .fin tr > :last-child { padding-right: var(--in) } .fin tr > :first-child { width: 30cqw; padding: 0 10px 0 var(--in); text-align: left; white-space: normal; line-height: 1.3 } .fin td:nth-child(2) { font-weight: 500 } .fin .chg { padding-left: 6px; font-size: .94em; color: var(--soft) }
+@container fin (max-width: 859px) { .fin table { font-size: 15.5px } }
+@container fin (max-width: 759px) {
+  .fin table { --k: 4; --tail: 28px; --col: calc((100cqw - var(--own) - var(--tail)) / var(--k)); width: calc(var(--own) + var(--n) * var(--col) + var(--tail)); min-width: 100% }
+  .fin tr > :first-child { position: sticky; left: 0; z-index: 1; width: var(--own); background: linear-gradient(var(--rule), var(--rule)) var(--in) 100% / 100% 1px no-repeat var(--paper); border-bottom: 0; transition: box-shadow .2s } .fin.moved tr > :first-child { box-shadow: 1px 0 var(--rule) }
+  .fin tr > :last-child { padding-right: var(--tail) } .fin thead th:not(:first-child) { width: var(--col); scroll-snap-align: start } .fin thead th:last-child:not(:first-child) { width: calc(var(--col) + var(--tail)) }
+}
+@container fin (max-width: 559px) { .fin table { --k: 3 } }
+@container fin (max-width: 399px) { .fin table { --k: 2 } }
+@container fin (max-width: 359px) { .fin table { font-size: 14px } .fin th, .fin td { padding-left: 6px } }
+.swipe { display: none } .late { min-height: 560px; margin-top: 24px; color: var(--soft) } .late:has(button) { min-height: 0 }
+@media (max-width: 559px) { .fin { --own: calc(var(--in) + 126px) } .swipe { display: inline } }
 .chk .note { margin-top: 10px; font-size: 15px }
 .gap { height: clamp(96px, 11vw, 176px) }
-.pc2 small { display: block; color: var(--soft); font-size: 15px } .pc2 { min-height: 68px }
+.pc2 small { display: block; color: var(--soft); font-size: 15px } .pc2 { min-height: 68px } .pc2 b { font-weight: 600 } .pc2 i { font-style: normal } .pc2.two { grid-template-columns: minmax(0, 1fr) auto }
+@media (max-width: 399px) { .pc2 i { display: none } .rw { padding-block: 5px } .rw .mv { text-align: right; line-height: 1.25 } .rw .mv i { display: block; font-size: 15px } .rw .mv i::before { content: none } }
 @media (max-width: 860px) {
   .thin { display: inline } .per .wide { display: none } .per { justify-content: space-between; gap: 6px } .per button { min-width: 44px }
   .how, .newsl { grid-template-columns: minmax(0, 1fr); margin-top: 48px } .how > p, .newsl > p { grid-column: 1 }
-  .tabs2 { overflow-x: auto; scrollbar-width: none; margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge) } .tabs2::-webkit-scrollbar { display: none } .tabs2 button { flex: none }
-  .fin { margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge) } .fin th, .fin td { padding-left: 20px } .fin tr > :first-child { white-space: normal; min-width: 148px; max-width: 148px; line-height: 1.3 }
+  .tabs2 { gap: clamp(12px, 4.4vw, 26px); overflow-x: auto; scrollbar-width: none; margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge) } .tabs2::-webkit-scrollbar { display: none } .tabs2 button { flex: none; font-size: clamp(15px, 4.3vw, 17px) }
+  .fin { --in: var(--edge); margin-inline: calc(var(--edge) * -1); scroll-snap-type: x mandatory; scroll-padding-left: var(--own); mask-image: linear-gradient(to left, transparent, #000 28px) }
   .lh.big { align-items: flex-start } .lh.big .sel { width: 100% }
 }
 
@@ -482,7 +503,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 .cmp textarea { flex: 1; min-width: 0; display: block; padding: 20px 0; border: 0; background: none; color: inherit; font: 400 clamp(22px, 2.3vw, 33px)/1.3 var(--disp); letter-spacing: -.028em; resize: none; outline: none; overflow-y: auto; scrollbar-width: thin }
 .cmp textarea::placeholder { color: color-mix(in oklab, var(--soft) 78%, var(--paper)); opacity: 1 }
 .cmp button { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 16px; border-radius: 50%; background: var(--ink); color: var(--paper); transition: transform .16s var(--out), opacity .16s } .cmp button:disabled { opacity: .3; cursor: default } .cmp button:active:not(:disabled) { transform: scale(.94) } .cmp svg { width: 23px; height: 23px } .cmp .solid { fill: currentColor; stroke: none }
-.asks .lists { padding-block: 26px clamp(40px, 5vw, 80px) } .ls h2 { font: 400 26px/1.15 var(--disp); letter-spacing: -.025em } .ls + .ls { margin-top: 0 } .ls ul.one { display: grid; justify-items: start; gap: 2px } .ls button.lk { text-align: left; line-height: 1.4 } .lists .note .lk { padding-block: 6px; color: var(--ink) }
+.asks .lists { padding-block: 26px clamp(40px, 5vw, 80px) } .ls h2 { font: 400 26px/1.15 var(--disp); letter-spacing: -.025em } .ls + .ls { margin-top: 0 } .ls ul.one { display: grid; justify-items: start; gap: 2px } .ls button.lk { text-align: left; line-height: 1.4 } .lists .note .lk { padding-block: 11px; margin-block: -5px; color: var(--ink) }
 :is(.asks, .plain) > .ft { margin-top: 0; padding-bottom: 34px; color: var(--soft) }
 .asks.live { padding-bottom: 150px } .live .fd h1 { font-size: clamp(26px, 2.6vw, 38px); color: var(--soft) }
 .live .cmpw { position: fixed; z-index: 24; inset: auto 0 var(--tabs); padding: 0 var(--edge) 12px; background: var(--paper); border-top: 1px solid var(--rule) } .live .cmp { max-width: none; margin: 0; border: 0 } .live .cmp textarea { padding: 18px 0 12px; font-size: 21px; letter-spacing: -.015em } .live .cmp button { width: 44px; height: 44px; margin-bottom: 8px } .cmpf { display: flex; align-items: center; gap: 0 26px; font-size: 15px; color: var(--soft) } .cmpf p { margin-right: auto } .cmpf button { min-height: 44px; font-weight: 550; color: var(--ink); white-space: nowrap }
@@ -500,7 +521,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   .few .wd { display: none }
   .cmp { gap: 10px; margin-top: 22px } .cmp button { width: 44px; height: 44px; margin-bottom: 12px } .cmp textarea { padding: 16px 0 }
   .live .cmpw { padding-bottom: 8px } .live .cmp textarea { padding: 14px 0 10px; font-size: 18px } .live .cmp button { margin-bottom: 4px } .cmpf { font-size: 13px; line-height: 1.3; gap: 0 18px } .cmpf button { font-size: 15px } .asks.live { padding-bottom: 130px } .live .fd { padding-top: 84px }
-  .words { font-size: 17px } .turn .try { flex-direction: column; align-items: flex-start; margin-inline: 0; padding-inline: 0; overflow: visible } .turn .try button { flex: initial } .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px } .nums dd { font-size: 24px } .sideways { margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge) }
+  .words { font-size: 17px } .turn .try { flex-direction: column; align-items: flex-start } .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 20px } .nums dd { font-size: 24px } .sideways { margin-inline: calc(var(--edge) * -1); padding-inline: var(--edge) }
   :root:has(.cmp textarea:focus) { --tabs: 0px } :root:has(.cmp textarea:focus) .tabs { display: none }
 }
 @media (prefers-reduced-motion: reduce) { .think i { animation: none } }

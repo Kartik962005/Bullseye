@@ -120,10 +120,13 @@ function Slider({ call, day }: { call: Call; day: string | null }) {
     at(goal + clamp((event.clientX - drag.current - box.left) / box.width) * (call.stop - goal));
   };
   const drop = () => (drag.current = null);
+  // The price to sell at and the close often stand side by side: then one label ends at its mark and the other begins there.
+  const limit = call.sellAt ? place(call.sellAt) : null;
+  const beside = limit !== null && place(call.close) - limit < 0.25;
   const marks: Array<[string, number, string]> = [
     [call.target ? 'Target' : sell ? 'Likely low' : 'Likely high', goal, ' first'],
-    ...(call.sellAt ? ([['Sell at', call.sellAt, ' mid']] as Array<[string, number, string]>) : []),
-    [day ? closeOf(day) : 'Last close', call.close, ''],
+    ...(call.sellAt ? ([['Sell at', call.sellAt, limit! < 0.25 ? ' mid' : ' mid ends']] as Array<[string, number, string]>) : []),
+    [day ? closeOf(day) : 'Last close', call.close, beside && limit! >= 0.25 ? ' begins' : ''],
     ['Stop', call.stop, ' last'],
   ];
 

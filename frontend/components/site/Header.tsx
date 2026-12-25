@@ -54,7 +54,8 @@ export function Header() {
       const y = window.scrollY;
       const bottom = block ? block.getBoundingClientRect().bottom : 0;
       const over = Boolean(block) && bottom > 72;
-      const pinned = over && block!.dataset.top === 'pin';
+      // It stands still only until its end comes into view; from then on it moves under the header.
+      const pinned = over && block!.dataset.top === 'pin' && bottom >= window.innerHeight - 1;
       const moved = y - last.current;
       if (pinned || y < 24 || moved < -3) away.current = false;
       else if (moved > 3) away.current = true;
