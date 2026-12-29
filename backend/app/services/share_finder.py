@@ -7,118 +7,35 @@ Unilever" gave Nile (it is in there: u-NILE-ver), and "low debt" gave Lowe's."""
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any, NamedTuple
 
-# What people call companies whose listed name or code says something else.
-CALLED: dict[str, tuple[str, ...]] = {
-    "ADANIPORTS": ("adani ports", "adani port"),
-    "ADANIENT": ("adani enterprise",),
-    "ADANIENSOL": ("adani energy",),
-    "APOLLOHOSP": ("apollo hospital", "apollo hospitals"),
-    "ASIANPAINT": ("asian paint",),
-    "ATGL": ("adani gas",),
-    "AWL": ("adani wilmar",),
-    "AXISBANK": ("axis",),
-    "BAJAJ-AUTO": ("bajaj auto",),
-    "BANKBARODA": ("bob", "baroda bank"),
-    "BHARATFORG": ("bharat forge",),
-    "BHARTIARTL": ("airtel", "bharti"),
-    "BPCL": ("bharat petroleum",),
-    "CANBK": ("canara",),
-    "CENTRALBK": ("central bank of india",),
-    "CONCOR": ("concor", "container corporation"),
-    "DIVISLAB": ("divis", "divis lab"),
-    "DMART": ("d mart", "avenue supermarts", "avenue supermart"),
-    "DRREDDY": ("dr reddy", "dr reddys", "reddys lab"),
-    "ETERNAL": ("zomato", "blinkit"),
-    "GROWW": ("billionbrains",),
-    "HAL": ("hindustan aeronautics",),
-    "HCLTECH": ("hcl", "hcl tech"),
-    "HDFCAMC": ("hdfc amc",),
-    "HDFCBANK": ("hdfc",),
-    "HDFCLIFE": ("hdfc life",),
-    "HEROMOTOCO": ("hero moto", "hero honda"),
-    "HINDPETRO": ("hpcl", "hindustan petroleum"),
-    "HINDUNILVR": ("hul", "hindustan lever"),
-    "HONASA": ("mamaearth",),
-    "ICICIBANK": ("icici",),
-    "ICICIPRULI": ("icici prudential life",),
-    "IDEA": ("vodafone", "vi share"),
-    "IDFCFIRSTB": ("idfc", "idfc first"),
-    "INDHOTEL": ("ihcl", "taj hotels"),
-    "INDIGO": ("interglobe", "interglobe aviation"),
-    "IOC": ("iocl", "indian oil"),
-    "IRFC": ("indian railway finance",),
-    "JIOFIN": ("jio", "jio finance", "jio financial"),
-    "JSWSTEEL": ("jsw steel",),
-    "KOTAKBANK": ("kotak", "kotak bank", "kotak mahindra"),
-    "LICHSGFIN": ("lic housing",),
-    "LICI": ("lic",),
-    "LODHA": ("macrotech",),
-    "LT": ("l&t", "larsen", "larsen toubro"),
-    "LTF": ("l&t finance",),
-    "LTM": ("ltimindtree", "lti mindtree", "mindtree"),
-    "LTTS": ("l&t technology",),
-    "M&M": ("m&m", "mahindra", "mahindra mahindra"),
-    "M&MFIN": ("mahindra finance",),
-    "MARUTI": ("maruti suzuki",),
-    "MAZDOCK": ("mazagon", "mazagon dock"),
-    "MOTHERSON": ("motherson",),
-    "MOTILALOFS": ("motilal oswal", "motilal"),
-    "MUTHOOTFIN": ("muthoot",),
-    "NATIONALUM": ("nalco",),
-    "NAUKRI": ("info edge",),
-    "NESTLEIND": ("nestle",),
-    "NYKAA": ("fsn e commerce",),
-    "OFSS": ("oracle financial",),
-    "OIL": ("oil india",),
-    "OLAELEC": ("ola", "ola electric"),
-    "PAYTM": ("one97", "one 97"),
-    "PFC": ("power finance",),
-    "PNB": ("punjab national",),
-    "POLICYBZR": ("policybazaar", "policy bazaar", "pb fintech"),
-    "POWERGRID": ("power grid",),
-    "RELIANCE": ("ril",),
-    "RVNL": ("rail vikas",),
-    "SBICARD": ("sbi card", "sbi cards"),
-    "SBILIFE": ("sbi life",),
-    "SBIN": ("sbi", "sbi bank", "state bank"),
-    "STARHEALTH": ("star health",),
-    "SUNPHARMA": ("sun pharma",),
-    "TATACONSUM": ("tata consumer",),
-    "TCS": ("tata consultancy",),
-    "TMCV": ("tata motors cv", "tata motors commercial"),
-    "TMPV": ("tata motors", "tatamotors", "tata motors pv", "tata motors passenger"),
-    "TORNTPHARM": ("torrent pharma",),
-    "ULTRACEMCO": ("ultratech",),
-    "UNITDSPR": ("mcdowell",),
-    "UTIAMC": ("uti amc",),
-    "GOOGL": ("google", "alphabet"),
-    "META": ("facebook",),
-    "NVDA": ("nvidia",),
-    "RTX": ("raytheon",),
-}  # fmt: skip
+# What people call companies whose listed name or code says something else: "zomato" is Eternal, "hul" is
+# Hindustan Unilever, and "gujarat gas" is Gujarat Energy since it changed its name. The site's search reads the same list.
+_EVERYDAY = Path(__file__).resolve().parents[3] / "frontend" / "lib" / "everyday-names.json"
+CALLED: dict[str, list[str]] = json.loads(_EVERYDAY.read_text(encoding="utf-8")) if _EVERYDAY.exists() else {}
 
 # Ticker codes and company names that are ordinary words, places, months or whole
 # groups of companies in a question. As a code they count when typed in capitals.
 _ALSO_WORDS = frozenset("""
-accuracy ace adani advance agi align all alltime alpha amber amt apex app arm avg axis bang bank banks best beta birla block
+aakash accuracy ace adani advance affordable agi align all alltime alpha amber amt apex app arm avg axis bang bank banks best beta birla block
 brigade cambridge campus capital care cash cat central century choice clean coal coastal coin container control cop cost
-cotton credit crest crown cub cupid data day dec deep delhi delta den digital dis discover dollar dolphin dow dredging
-east emr energy engineers entero escorts ester ethos everest excel exports fact fast feb first five flair focus food
-foods fortune fox fusion future garuda gateway general global globe godrej gold good goodluck growth gujarat haryana has
-health home honest hon hood hotels hum idea incredible india indian industrial info infra innovation insecticides
-insurance intense investment iris it jan jindal jsw jul jun key kings kirloskar land landmark leading life lin linc live
+cotton credit crest crown cub cupid data day dec deep deepa delhi delta den digital dis discover dollar dolphin dow dredging
+east elevate emr empower energy engineers entero escorts ester ethos everest excel exports fact fast feb first five flair focus food
+foods fortune fox fusion future garuda gateway general german global globe godrej gold good goodluck growth gujarat haryana has
+health hexagon hilton home honest hon hood hotels hum idea incredible india indian industrial info infra innovation insecticides
+insurance intense investment iris ist it jan jindal jsw jul jun key kings kirloskar knack lancer land landmark leading life lin linc live
 lloyds lovable low madras maharashtra man mar marathon marine market master match max medico metal metals mid modern
 monarch money motion national net network new next nile north now nucleus ocean oct oil omni on one onward orient page
-panache paper par paramount peak persistent pine pioneer plug port power precision premier prime prestige pro
-progressive prudent psa public pyramid quality rain rainbow real reliable responsive retail right rose route royal run
-safari sail satellite sci sep shipping sigma signature signet silver simple sky small sms snap snow so solar south
-southern spectrum sport square standard star steel sterling strong summit sun sunrise super superior supreme swan
-symphony target tata team tech technology telecom tiger til tip titanium today total tourism trade transport triton tvs
-union unique united universal updater ups urban us usb value vantage vardhman vertex veto victory vip vision water
+panache panorama paper par paramount peak persistent pine pioneer plug port power precision premier prime priority prestige pro
+progressive prudent psa public pyramid quality race rain rainbow real reliable responsive retail right rose route royal run
+sab safari sail satellite sci sep shipping sigma signature signet silver simple sky skyways small sms snap snow so solar sona south
+southern spectrum sport square standard star steel sterling strong summit sun sunrise sunshine super superior supreme swan swaraj
+symphony take target tata team tech technology telecom tiger til tip titanium today total tourism trade transport triton tvs
+union unique united universal updater ups urban us usb value vantage vardhman vertex veto victory vip vishal vision vital water
 wealth well welspun western wheels win wind wise world zen
 """.split())
 # Codes that mean something else even in capitals: "BSE share price", not "BSE stocks".
@@ -143,12 +60,14 @@ _WORD = re.compile(r"[a-z0-9]+(?:&[a-z0-9]+)*")
 
 class _Index(NamedTuple):
     codes: dict[str, str]  # SBIN -> SBIN.NS
+    # Short codes and names that the nightly build found, which nobody has looked at yet: TAKE, IST, SAB.
+    unread: frozenset[str]
     # First word -> (all words, ticker, sure), longest first. A name that is also an ordinary
     # word or phrase ("Symphony", "General Insurance") is not sure.
     names: dict[str, list[tuple[tuple[str, ...], str, bool]]]
 
 
-_indexes: dict[tuple[int, str, str], _Index] = {}
+_indexes: dict[int, _Index] = {}
 
 
 def _words(text: str) -> list[str]:
@@ -194,11 +113,12 @@ def _says_enough(name: tuple[str, ...], *, whole: bool = False) -> bool:
 
 
 def _index_of(stocks: list[dict[str, Any]]) -> _Index:
-    key = (len(stocks), str(stocks[0].get("ticker")), str(stocks[-1].get("ticker")))
+    key = hash(tuple(str(stock.get("ticker") or stock.get("symbol")) for stock in stocks))
     kept = _indexes.get(key)
     if kept:
         return kept
     codes: dict[str, str] = {}
+    unread: set[str] = set()
     wholes: dict[tuple[str, ...], str] = {}
     shorts: dict[tuple[str, ...], set[str]] = {}
     # Indian shares first (HAL is Hindustan Aeronautics here, not Halliburton), and of those the ones in our table.
@@ -209,14 +129,19 @@ def _index_of(stocks: list[dict[str, Any]]) -> _Index:
         codes.setdefault(code, ticker)
         if "DVR" in code:  # A second kind of share of the same company.
             continue
+        if stock.get("recent"):
+            unread.update(word for word in (code.lower(), *_words(str(stock.get("name") or ""))[:1]) if len(word) < 5)
         for name in {str(stock.get("name") or ""), str(stock.get("full_name") or "")}:
             whole, short = _names_of(name)
             for one in filter(None, whole):
                 wholes.setdefault(one, ticker)
             for one in filter(_says_enough, short):
                 shorts.setdefault(one, set()).add(ticker)
-    owners = {name: (next(iter(tickers)), True) for name, tickers in shorts.items() if len(tickers) == 1}
-    owners.update({name: (ticker, _says_enough(name, whole=True)) for name, ticker in wholes.items()})
+    def sure(name: tuple[str, ...]) -> bool:
+        return len(name) > 1 or name[0] not in unread
+
+    owners = {name: (next(iter(tickers)), sure(name)) for name, tickers in shorts.items() if len(tickers) == 1}
+    owners.update({name: (ticker, sure(name) and _says_enough(name, whole=True)) for name, ticker in wholes.items()})
     for code, names in CALLED.items():
         if code in codes:
             owners.update({tuple(_words(name)): (codes[code], True) for name in names})
@@ -225,7 +150,7 @@ def _index_of(stocks: list[dict[str, Any]]) -> _Index:
         by_first.setdefault(name[0], []).append((name, ticker, sure))
     for same in by_first.values():
         same.sort(key=lambda item: -len(item[0]))
-    index = _Index(codes, by_first)
+    index = _Index(codes, frozenset(unread), by_first)
     _indexes.clear()  # One list at a time is enough, and memory is tight.
     _indexes[key] = index
     return index
@@ -233,7 +158,7 @@ def _index_of(stocks: list[dict[str, Any]]) -> _Index:
 
 def find_shares(text: str, stocks: list[dict[str, Any]] | None) -> list[str]:
     """The tickers of the companies the text names, in the order it names them."""
-    index = _index_of(stocks) if stocks else _Index({}, {})
+    index = _index_of(stocks) if stocks else _Index({}, frozenset(), {})
     if text.strip().upper() in index.codes:  # Nothing but a code: "SAIL", "idea".
         return [index.codes[text.strip().upper()]]
     found: list[tuple[int, int, int, str]] = []  # where, how long, a code before a name, which
@@ -249,7 +174,7 @@ def find_shares(text: str, stocks: list[dict[str, Any]] | None) -> list[str]:
         if not ticker:
             continue
         unsure = typed.upper() in _TERMS or len(typed) == 1
-        if unsure or typed.lower() in _ALSO_WORDS or (len(typed) == 2 and typed.upper() != "LT"):
+        if unsure or typed.lower() in _ALSO_WORDS | index.unread or (len(typed) == 2 and typed.upper() != "LT"):
             meant = re.match(r"\s+(?:ltd|limited|(?:share|stock) price)\b", clean[match.end():], re.IGNORECASE)
             if not meant and (unsure or shouted or typed != typed.upper()):
                 continue
@@ -316,6 +241,22 @@ def without_names(text: str, stocks: list[dict[str, Any]] | None) -> str:
         words = (r"\s*&\s*".join(map(re.escape, word.split("&"))) for word in name)
         text = re.sub(rf"(?<![\w&]){r'[^a-z0-9]+(?:and[^a-z0-9]+)?'.join(words)}(?:\.(?:NS|BO))?(?:\s+(?:limited|ltd))?(?![\w&])", "it", text, flags=re.IGNORECASE)
     return text
+
+
+def other_name(text: str, ticker: str, listed: str | None) -> str | None:
+    """What the text calls a company whose listed name says nothing of the kind: "Zomato", which is Eternal.
+    None for short forms of the listed name, such as HUL."""
+    words = [word for word in _words(listed or "") if word not in _JOINING | _LEGAL]
+    initials, joined = "".join(word[0] for word in words), "".join(words)
+    for called in sorted(CALLED.get(ticker.split(".")[0], []), key=len, reverse=True):
+        name = _words(called)
+        short = "".join(name).replace("&", "")
+        if {word[:4] for word in name} & {word[:4] for word in words} or short.startswith(initials) or short in joined:
+            continue
+        found = re.search(rf"(?<![\w&]){r'[ .-]*'.join(map(re.escape, name))}(?![\w&])", text, re.IGNORECASE)
+        if found:
+            return found[0][0].upper() + found[0][1:]
+    return None
 
 
 def find_share(text: str, stocks: list[dict[str, Any]] | None) -> str | None:

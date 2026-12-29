@@ -3,7 +3,9 @@ from __future__ import annotations
 import os
 import re
 import time
-from datetime import date, datetime, timezone
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,9 @@ SNAPSHOT_STALE_HOURS = float(os.getenv("STOCK_SNAPSHOT_STALE_HOURS", "18"))
 # The table holds a session once nine in ten shares carry its close. On a normal
 # day 98% do; the rest are suspended, delisted or did not trade.
 FULL_SESSION_SHARE = 0.9
+# A share without a price for so long is suspended, merged or listed under another code.
+GONE_AFTER_DAYS = 14
+_OF_THE_DAY = ("change_pct", "today_open", "gap_pct", "vol_ratio", "latest_volume")
 _WRITE_TRIES = 4
 _cache: dict[str, Any] = {"ts": 0.0, "rows": []}
 _CACHE_TTL = 300
@@ -279,6 +284,36 @@ def _earnings_unreliable(row: dict[str, Any], pe: float) -> bool:
     return margin is not None and margin > 100 and row.get("sector") != "Financial Services"
 
 
+@lru_cache(maxsize=1)
+def _new_codes() -> dict[str, str]:
+    """The ticker of each company that changed its NSE code, by the code it had (`was` in stocks.ts)."""
+    try:
+        return {stock["was"]: stock["ticker"] for stock in load_frontend_stock_universe() if "was" in stock}
+    except OSError:
+        return {}
+
+
+def _trading_now(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The table as it is on its newest day.
+
+    Left out are shares whose last price is more than two weeks older than the others', and the old code of
+    a company whose new one is there: Yahoo keeps an old code going for weeks, a day behind. The few that did
+    not trade on the last day stay, without their figures of an earlier day: its rise is not one of that day.
+    """
+    days = Counter(str(row.get("latest_date") or "")[:10] for row in rows)
+    newest = max(days, key=lambda day: (days[day], day), default="")
+    if not newest:
+        return rows
+    oldest = (date.fromisoformat(newest) - timedelta(days=GONE_AFTER_DAYS)).isoformat()
+    here, renamed, now = {row.get("ticker") for row in rows}, _new_codes(), []
+    for row in rows:
+        day = str(row.get("latest_date") or "")[:10]
+        if day < oldest or renamed.get(str(row.get("symbol"))) in here:
+            continue
+        now.append({**row, **dict.fromkeys(_OF_THE_DAY)} if day < newest else row)
+    return now
+
+
 def snapshot_available() -> bool:
     return supabase is not None
 
@@ -321,7 +356,7 @@ def get_snapshot_rows(
                     response = supabase.table(SNAPSHOT_TABLE).select("*").in_("ticker", clean[index:index + 100]).execute()
                     rows.extend(getattr(response, "data", None) or [])
             else:
-                rows = _with_derived_fields(read_stored())
+                rows = _trading_now(_with_derived_fields(read_stored()))
                 _cache["rows"] = rows
                 _cache["ts"] = now
             if tickers:
@@ -421,13 +456,14 @@ def load_frontend_stock_universe(repo_root: Path | None = None, exchange: str = 
     text = stocks_file.read_text(encoding="utf-8")
     pattern = re.compile(
         r"\{\s*name:\s*'(?P<name>(?:\\'|[^'])*)',\s*symbol:\s*'(?P<symbol>(?:\\'|[^'])*)',\s*"
-        r"exchange:\s*'(?P<exchange>[^']+)',\s*ticker:\s*'(?P<ticker>[^']+)',\s*currency:\s*'(?P<currency>[^']*)'",
+        r"exchange:\s*'(?P<exchange>[^']+)',\s*ticker:\s*'(?P<ticker>[^']+)',\s*currency:\s*'(?P<currency>[^']*)'"
+        r"(?:,\s*was:\s*'(?P<was>[^']+)')?",
         re.MULTILINE,
     )
     seen: set[str] = set()
     rows: list[dict[str, Any]] = []
     for match in pattern.finditer(text):
-        stock = {key: value.replace("\\'", "'") for key, value in match.groupdict().items()}
+        stock = {key: value.replace("\\'", "'") for key, value in match.groupdict().items() if value is not None}
         if stock["exchange"] != exchange:
             continue
         if stock["ticker"] in seen:
@@ -437,49 +473,55 @@ def load_frontend_stock_universe(repo_root: Path | None = None, exchange: str = 
     return rows
 
 
+def everyday_name(registered: str) -> str:
+    """ "Jio Platforms Limited" is "Jio Platforms", and "ETERNAL LIMITED" is no shout. Short words may be initials."""
+    name = registered.strip()
+    if " " in name and name.isupper():
+        name = " ".join(word.capitalize() if len(word) > 4 else word for word in name.split())
+    return re.sub(r"\s+(?:limited|ltd)\b\.?$", "", name, flags=re.IGNORECASE)
+
+
 _catalog_cache: list[dict[str, Any]] = []
+_catalog_until = 0.0
+_CATALOG_SECONDS = 6 * 3600
 
 
 def catalog_stocks() -> list[dict[str, Any]]:
-    """Every stock the site lists (name, symbol, exchange, ticker), loaded once.
+    """Every share the site knows (name, symbol, exchange, ticker), read again every six hours.
 
-    The AI endpoints used to receive this ~2,900-stock list in every request
-    body (about 250 KB to upload and validate per question). They now fall back
-    to this when a request sends none: the frontend's stocks.ts when the repo
-    is present, otherwise the snapshot table's NSE names.
+    The AI endpoints used to receive this list in every request body (about 250 KB to upload and
+    validate per question). It is stocks.ts, with the registered names of the table ("Sun Pharma" is
+    "Sun Pharmaceutical Industries Limited", and people type either), and the companies that the
+    nightly build has found on the exchange since that file was written; those are marked `recent`.
     """
-    global _catalog_cache
-    if _catalog_cache:
+    global _catalog_cache, _catalog_until
+    if _catalog_cache and time.time() < _catalog_until:
         return _catalog_cache
     rows: list[dict[str, Any]] = []
     try:
         for exchange in ("NSE", "NASDAQ", "NYSE"):
             rows.extend(load_frontend_stock_universe(exchange=exchange))
-    except Exception as exc:  # noqa: BLE001 - stocks.ts isn't deployed with the backend
+    except Exception as exc:  # noqa: BLE001 - the table alone has every Indian share
         print(f"[Catalog] stocks.ts unavailable ({exc}); using the snapshot table")
-    if not rows:
-        rows = [
-            {
-                "name": r.get("name") or r.get("symbol"),
-                "symbol": r.get("symbol"),
-                "exchange": "NSE",
-                "ticker": r.get("ticker"),
-                "currency": "₹",
-            }
-            for r in get_snapshot_rows(max_age_hours=None)
-            if r.get("ticker")
-        ]
-    else:
-        # stocks.ts says "Sun Pharma"; the table has the registered name. People type either.
-        try:
-            registered = {str(r.get("symbol")): r.get("name") for r in get_snapshot_rows(max_age_hours=None)}
-        except Exception:  # noqa: BLE001 - the everyday names still work
-            registered = {}
-        for row in rows:
-            if row["exchange"] == "NSE" and registered.get(row["symbol"]):
-                row["full_name"] = registered[row["symbol"]]
+    listed = bool(rows)
+    try:
+        table = {str(row["ticker"]): row for row in get_snapshot_rows(max_age_hours=None) if row.get("ticker")}
+    except Exception:  # noqa: BLE001 - the names of stocks.ts still work
+        table = {}
+    for row in rows:
+        registered = (table.pop(row["ticker"], None) or {}).get("name")
+        row["name"] = everyday_name(row["name"])
+        if registered:
+            row["full_name"] = registered
+    for ticker, stored in table.items():
+        symbol = str(stored.get("symbol") or _symbol_from_ticker(ticker))
+        if symbol in _new_codes():
+            continue
+        name = str(stored.get("name") or symbol)
+        found = {"name": everyday_name(name), "symbol": symbol, "exchange": "NSE", "ticker": ticker, "currency": "₹", "full_name": name}
+        rows.append({**found, "recent": True} if listed else found)
     if rows:
-        _catalog_cache = rows
+        _catalog_cache, _catalog_until = rows, time.time() + (_CATALOG_SECONDS if table or not listed else 600)
     return rows
 
 

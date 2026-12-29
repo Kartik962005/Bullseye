@@ -7,6 +7,7 @@ import yfinance as yf
 
 from app.core.bounded_cache import BoundedCache
 from app.services.price_rescaling import rescale_history
+from app.services.spans import move_over, year_from
 from app.services.stock_snapshot_service import frontend_metric_row, snapshot_by_ticker
 
 try:
@@ -499,7 +500,8 @@ def _download_ohlcv(tickers: list[str], period: str) -> pd.DataFrame:
         group_by="ticker",
         threads=True,
         progress=False,
-        auto_adjust=True,
+        # As traded. With dividends taken off, TCS had a 52-week high of 3,270 here and of 3,350 everywhere else.
+        auto_adjust=False,
     )
     _download_cache[cache_key] = {"data": download, "ts": now}
     return download
@@ -571,8 +573,9 @@ def _technical_metrics(frame: pd.DataFrame, days: int | None) -> dict[str, Any]:
     negative_flow = money_flow.where(typical_price.diff() < 0, 0).rolling(14).sum()
     money_ratio = positive_flow / negative_flow.replace(0, pd.NA)
     mfi = 100 - (100 / (1 + money_ratio))
-    high_52_week = _clean_number(high.tail(252).max())
-    low_52_week = _clean_number(low.tail(252).min())
+    days, a_year_ago = frame["date"].tolist(), year_from(frame["date"])
+    high_52_week = _clean_number(high.iloc[a_year_ago:].max())
+    low_52_week = _clean_number(low.iloc[a_year_ago:].min())
     sma20 = close.tail(20).mean()
     sma50 = close.tail(50).mean()
     sma200 = close.tail(200).mean()
@@ -584,12 +587,10 @@ def _technical_metrics(frame: pd.DataFrame, days: int | None) -> dict[str, Any]:
     ], axis=1).max(axis=1)
     atr14 = true_range.rolling(14).mean()
 
-    def return_for(lookback: int) -> float:
-        if len(close) <= 1:
-            return 0
-        index = max(0, len(close) - 1 - lookback)
-        start = float(close.iloc[index])
-        return _clean_number(((latest_close - start) / start) * 100 if start else 0)
+    def return_for(span: str) -> float:
+        """Since the first close where the prices do not go back that far."""
+        moved = move_over(days, closes, span)
+        return _clean_number((latest_close / closes[0] - 1) * 100 if moved is None else moved)
 
     recent_highs = high.tail(10).tolist()
     recent_lows = low.tail(10).tolist()
@@ -617,11 +618,11 @@ def _technical_metrics(frame: pd.DataFrame, days: int | None) -> dict[str, Any]:
         "previous_week_volume_avg": _clean_number(previous_week_volume),
         "volume_ratio_vs_previous_week": _clean_number(recent_volume / previous_week_volume if previous_week_volume else 0),
         "recent_return_pct": _clean_number(((latest_close - first_recent_close) / first_recent_close) * 100 if first_recent_close else 0),
-        "return_1w_pct": return_for(5),
-        "return_1m_pct": return_for(21),
-        "return_3m_pct": return_for(63),
-        "return_6m_pct": return_for(126),
-        "return_1y_pct": return_for(252),
+        "return_1w_pct": return_for("week"),
+        "return_1m_pct": return_for("month"),
+        "return_3m_pct": return_for("quarter"),
+        "return_6m_pct": return_for("half"),
+        "return_1y_pct": return_for("year"),
         "today_return_pct": today_return,
         "gap_pct": gap_pct,
         "high_52_week": high_52_week,
@@ -678,11 +679,11 @@ def _passes_extra_rules(frame: pd.DataFrame, rules: dict[str, Any]) -> bool:
     latest_open = float(frame["open"].iloc[-1])
     metrics = None
     if rules["near_high"]:
-        high_52_week = float(frame["high"].tail(252).max())
+        high_52_week = float(frame["high"].iloc[year_from(frame["date"]):].max())
         if high_52_week <= 0 or latest_close < high_52_week * 0.9:
             return False
     if rules["near_low"]:
-        low_52_week = float(frame["low"].tail(252).min())
+        low_52_week = float(frame["low"].iloc[year_from(frame["date"]):].min())
         if low_52_week <= 0 or latest_close > low_52_week * 1.15:
             return False
     if rules.get("upper_circuit") and ((latest_close - previous_close) / previous_close * 100 if previous_close else 0) < 8:

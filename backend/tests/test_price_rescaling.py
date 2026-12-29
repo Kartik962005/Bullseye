@@ -50,6 +50,17 @@ def opening_at(day, step, zone=None):
     return bars
 
 
+class WhichSharesTests(unittest.TestCase):
+    def test_a_jump_in_new_york_is_no_split(self):
+        jumped = opening_at("2026-11-23", 1.33)
+        with unittest.mock.patch.object(ds, "get_historical_data", return_value=jumped):
+            self.assertIs(ds.get_rescaled_history("NVDA"), jumped)
+            self.assertAlmostEqual(ds.get_rescaled_history("VEDL.NS")["close"].iloc[-2], jumped["open"].iloc[-1])
+        with unittest.mock.patch.object(ds, "_fetch_yahoo_chart_data", return_value=jumped), unittest.mock.patch.object(ds, "_chart_cache", {}):
+            drawn = ds.get_chart_data("NVDA", "max")["close"]
+            self.assertAlmostEqual(drawn.iloc[-1] / drawn.iloc[-2], 1.33, places=2)
+
+
 class RescaleHistoryTests(unittest.TestCase):
     def test_a_weekend_session_yahoo_leaves_out_is_not_a_demerger(self):
         # Moves over the Budget and Muhurat Sundays of 2026: Biofil Chemicals and Transworld.
@@ -97,7 +108,7 @@ class ScreenerTests(unittest.TestCase):
                         self.assertAlmostEqual(got[name], value, places=3, msg=name)
                     else:
                         self.assertEqual(got[name], value, msg=name)
-                self.assertEqual(want["high_52_week"], round(true["high"].tail(252).max(), 4))
+                self.assertEqual(want["high_52_week"], round(true.loc[true["date"] >= "2025-12-22", "high"].max(), 4))
                 self.assertGreater(abs(seen["close"].tail(200).mean() / want["sma200"] - 1), 0.05)
                 self.assertEqual(got["latest_close"], seen["close"].iloc[-1])  # today's price is Yahoo's own
 

@@ -37,12 +37,13 @@ def answer(closes, *, last=DAY, traded=None, symbol="ABC.NS", **meta):
 
 def stored(closes, *, last=date(2026, 12, 23), ticker="ABC.NS", **changes):
     """A row the full build made from these closes."""
-    _, figures = cp._figures(list(closes), 2)
+    _, figures = cp._figures([day.toordinal() for day in sessions(len(closes), last)], list(closes), 2)
     row = {
         "ticker": ticker, "symbol": ticker[:-3], "price": closes[-1], "latest_date": last.isoformat(), "atr14": 2.0, "vwap10": closes[-1],
         "high_52w": max(closes), "low_52w": min(closes), "volume_sma20": 1000.0, "dividend_yield": 2.0, "enterprise_value": None,
         "total_debt": None, "total_cash": None, "trailing_pe": 20.0, "forward_pe": None, "price_to_book": 3.0, "market_cap": 1e9, "market_cap_cr": 100.0,
-        "rsi14": figures["rsi14"], **{name: figures[name] for name in cp._LEVELS}, **{name: (figures[name] - 1) * 100 for name in cp._RETURNS},
+        "rsi14": figures.get("rsi14"), **{name: figures.get(name) for name in cp._LEVELS},
+        **{name: (figures[name] - 1) * 100 if name in figures else None for name in cp._RETURNS},
     }
     return {**row, **changes}
 
@@ -71,9 +72,9 @@ class MovedRowTests(unittest.TestCase):
         self.assertIsNone(row["forward_pe"])
 
     def test_the_basis_of_the_stored_figures_is_kept(self):
-        # The full build adjusts for dividends: its averages and returns sit a little off the plain ones.
+        # The full build carries a demerger back: its averages and returns are then not those of the plain closes.
         row = cp.moved_row(stored(WAVE[:-1], sma200=90.0, ret_1y=50.0), answer(WAVE), DAY)
-        old, new = cp._figures(WAVE, len(WAVE) - 1)
+        old, new = cp._figures([day.toordinal() for day in sessions(len(WAVE))], WAVE, len(WAVE) - 1)
         self.assertAlmostEqual(row["sma200"], 90 * new["sma200"] / old["sma200"], places=3)
         self.assertAlmostEqual(row["ret_1y"], (1.5 * new["ret_1y"] / old["ret_1y"] - 1) * 100, places=3)
 
@@ -86,6 +87,15 @@ class MovedRowTests(unittest.TestCase):
         self.assertAlmostEqual(row["trailing_pe"], 20 * WAVE[-1] / WAVE[-2], places=3)
         self.assertAlmostEqual(row["low_52w"], min(WAVE) / 2, places=3)
         self.assertEqual(row["atr14"], 1.0)
+
+    def test_a_young_company_gets_no_figures_of_a_year(self):
+        # Listed 40 days ago: an average of 40 days is not one of 50, and there is no year to look back on.
+        young = WAVE[:41]
+        row = cp.moved_row(stored(young[:-1]), answer(young), DAY)
+        self.assertEqual({name for name in (*cp._LEVELS, *cp._RETURNS) if row[name] is not None}, {"sma20", "ema20", "ret_1w", "ret_1m"})
+        self.assertIsNotNone(row["rsi14"])
+        # Its fiftieth day brings the 50-day average.
+        self.assertAlmostEqual(cp.moved_row(stored(WAVE[:49]), answer(WAVE[:50]), DAY)["sma50"], sum(WAVE[:50]) / 50, places=3)
 
     def test_a_demerger_waits_for_the_full_build(self):
         self.assertIsNone(cp.moved_row(stored(WAVE[:-1]), answer([*WAVE[:-1], WAVE[-1] * 0.4]), DAY))

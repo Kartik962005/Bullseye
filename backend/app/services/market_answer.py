@@ -13,11 +13,13 @@ from typing import Any, NamedTuple
 
 from app.services import news_service
 from app.services.daily_signal_engine import market_calendar
-from app.services.data_service import get_chart_data, get_latest_quote, get_rescaled_history
+from app.services.daily_signal_engine.email_generation import order_price
+from app.services.data_service import get_latest_quote, get_rescaled_history
 from app.services.intelligent_screener_service import THEMES, nifty_multiples
 from app.services.rule_chat import wants_a_test
 from app.services.share_finder import INDICES, index_in, index_name
-from app.services.share_lookup import SECTOR_WORDS, SPANS, at_the_start, kind_of, long_day, look_up, money, moves_said, prepared, spans_meant, this_year, when_meant
+from app.services.share_lookup import SECTOR_WORDS, at_the_start, kind_of, long_day, look_up, money, moves_said, prepared, spans_meant, this_year, when_meant
+from app.services.spans import SPANS, move_over, year_from
 from app.services.stock_ai_service import not_so
 from app.services.stock_snapshot_service import get_snapshot_rows
 
@@ -80,7 +82,7 @@ def market_answer(question: str) -> Said | None:
     return None
 
 
-def _now() -> datetime:
+def this_moment() -> datetime:
     return datetime.now(market_calendar.IST)
 
 
@@ -98,7 +100,7 @@ _HOURS = re.compile(
 )
 _ABROAD = re.compile(r"\b(?:us|usa|america\w*|nasdaq|nyse|wall street|dow|s&p|europe\w*|japan\w*|china|chinese|hong kong|london|crypto|forex|commodit\w+|mcx)\b", re.IGNORECASE)
 _HOLIDAYS = re.compile(r"\bholidays\b|\bnext holiday\b|\bholiday list\b|\blist of holidays?\b|\bnext (?:market|trading|nse|bse|stock) holiday\b", re.IGNORECASE)
-_YES_OR_NO = re.compile(r"^(?:so |and |hey |hi |ok |then )*(?:is|are|was|will|does|do)\b", re.IGNORECASE)
+YES_OR_NO = re.compile(r"^(?:so |and |hey |hi |ok |then )*(?:is|are|was|will|does|do)\b", re.IGNORECASE)
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _MONTHS = {name[:length].lower(): number for number, name in enumerate(("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"), 1) for length in (3, len(name))}
 _MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
@@ -130,7 +132,7 @@ def _why_closed(day: date) -> str:
 def _hours(text: str) -> Said | None:
     if not _HOURS.search(text) or _ABROAD.search(text):
         return None
-    now = _now()
+    now = this_moment()
     today, following = now.date(), market_calendar.next_trading_day(now.date())
     more = ["How did the market do this week?", "What are your calls for the next session?"]
     opens = f"It opens again on {_day(following)} at 9:15 AM."
@@ -150,7 +152,7 @@ def _hours(text: str) -> Said | None:
         return Said(f"I only know the exchange's holidays up to the end of {max(market_calendar.NSE_HOLIDAYS)[:4]}. NSE publishes the next year's list in December.", more)
     trades = market_calendar.is_trading_day(day)
     if day != today:
-        yes = ("Yes. " if trades != bool(re.search(r"\b(?:closed|shut|holiday)\b", text, re.IGNORECASE)) else "No. ") if _YES_OR_NO.search(text) else ""
+        yes = ("Yes. " if trades != bool(re.search(r"\b(?:closed|shut|holiday)\b", text, re.IGNORECASE)) else "No. ") if YES_OR_NO.search(text) else ""
         if day < today:
             return Said(f"{yes}NSE was {'open' if trades else 'closed'} on {_day(day)}{'' if trades else _why_closed(day)}.", more)
         return Said(f"{yes}NSE is open on {_day(day)} from 9:15 AM to 3:30 PM." if trades else f"{yes}NSE is closed on {_day(day)}{_why_closed(day)}. The next trading day after it is {_day(market_calendar.next_trading_day(day))}.", more)
@@ -193,7 +195,7 @@ _CHANGED = (
     r"(?:in )?(?:up|down|fall(?:s|ing|en)?|fell|ris(?:e|es|ing|en)|rose|red|green|crash(?:ed|es|ing)?|drop(?:s|ped|ping)?|gain(?:s|ed|ing)?|rall(?:y|ies|ied|ying)|jump(?:s|ed|ing)?|surg(?:e|ed|ing)|"
     r"slip(?:ped|ping)?|slid(?:e|ing)?|sink(?:ing)?|sank|tank(?:ed|ing)?|bleed(?:ing)?|plung(?:e|ed|ing)|tumbl(?:e|ed|ing)|weak|strong|low|high)(?: or (?:up|down))?(?: (?:so|this) (?:much|badly|low|high)| a lot| like this)?"
 )
-_ASKS_HOW = re.compile(
+ASKS_HOW = re.compile(
     rf"how(?:'?s| is| are| was| were)? x|how(?:'?s| is| are| was| were| did| do| does| has| have)? x {_DOING}(?: well| badly)?|how (?:much|far) (?:did|has|have|is|are|was|were) x {_CHANGED}|"
     rf"(?:what(?:'?s| is| was)?|where(?:'?s| is| was)?) x (?:at|doing|level|trading(?: at)?|standing|now)|what(?:'?s| is| was) level (?:of|for) x|"
     rf"what(?:'?s| is| was)?(?: happened| happening| going on| went on)(?: (?:to|in|with|on|at))? x|"
@@ -201,12 +203,12 @@ _ASKS_HOW = re.compile(
     rf"x (?:level|update|news|summary|performance|returns?|moves?|status|closing|value|price|{_DOING}|{_CHANGED})|(?:any |latest )?(?:news|update|updates)(?: (?:on|about|of|from))? x"
 )
 _WEEK_DAYS = "|".join(_WEEKDAYS[:5])
-_TIME_SAID = re.compile(
+TIME_SAID = re.compile(
     rf"\b(?:(?:right |just )?now|currently|at the moment|at present|today|yesterday|this (?:morning|afternoon|evening)|lately|recently|these days|so far|again|year to date|ytd|(?:on |last |this |past )+(?:{_WEEK_DAYS})|"
     r"(?:(?:over|in|for|during|within|of) )?(?:the )?(?:this|last|past|previous) (?:(?:\d+|few|couple of|one|two|three|four|five|six|ten|twelve) )?(?:trading )?(?:days?|sessions?|weeks?|months?|quarters?|years?|yrs?)|(?:over|in) (?:the|a) (?:week|month|quarter|year))\b",
     re.IGNORECASE,
 )
-_FILLING = re.compile(
+FILLING = re.compile(
     r"\b(?:the|stocks?|shares?|companies|indian?|india's|sectors?|segment|space|index|indices|overall|hey|hi|hello|so|ok|okay|please|(?:can|could) you tell me|tell me|do you know|and|then|been|as a whole|really|actually|all|big|major|group|exactly)\b",
     re.IGNORECASE,
 )
@@ -220,13 +222,13 @@ def _asks_how(text: str) -> bool:
     left = re.sub(rf"(?:\bnifty )?{re.escape(subject)}", " x ", text, count=1, flags=re.IGNORECASE)
     for _, said in INDICES.values():
         left = said.sub(" x ", left)
-    timed = _TIME_SAID.sub(" ", left)
-    asked = " ".join(re.sub(r"[^\w' ]+", " ", _FILLING.sub(" ", timed.replace("’", "'"))).lower().split())
+    timed = TIME_SAID.sub(" ", left)
+    asked = " ".join(re.sub(r"[^\w' ]+", " ", FILLING.sub(" ", timed.replace("’", "'"))).lower().split())
     asked = re.sub(r"\bx(?: x)+\b", "x", asked)
-    return bool(_ASKS_HOW.fullmatch(asked)) or (asked == "x" and (bool(index_in(text)) or timed != left))
+    return bool(ASKS_HOW.fullmatch(asked)) or (asked == "x" and (bool(index_in(text)) or timed != left))
 
 
-_WHY = re.compile(r"\bwhy\b|\bhow come\b|\breasons?\b|\bwhat happened\b|\bnews\b", re.IGNORECASE)
+WHY = re.compile(r"\bwhy\b|\bhow come\b|\breasons?\b|\bwhat happened\b|\bnews\b", re.IGNORECASE)
 _PEAK = re.compile(r"\ball[- ]time high|\b(?:record|life(?:time)?) high|\bhighest\b|\blowest\b|\b52[- ]?w(?:ee)?k[- ](?:high|low)|\ball[- ]time low", re.IGNORECASE)
 _OLD_NEWS = {"DD News"}  # Its old stories come back with a new date.
 _NO_NEWS = re.compile(r"\b(?:prediction|key levels|to buy|top \d+|best \d+|etf|nav|gift nifty|price and data|live updates|live:)\b", re.IGNORECASE)
@@ -243,7 +245,7 @@ def _middle(rows: list[dict[str, Any]], column: str) -> float | None:
 
 
 def _in_a_row(moves: dict[str, float | None], day: date) -> str:
-    return moves_said([(move, SPANS[span][2] or f"on {_day(day)}") for span, move in moves.items()])
+    return moves_said([(move, SPANS[span].words or f"on {_day(day)}") for span, move in moves.items()])
 
 
 def _moved(move: float | None) -> str:
@@ -337,7 +339,7 @@ def _index_looked_up(text: str) -> Said | None:
     if _PEAK.search(text) and index_in(text):
         prices = prepared(get_rescaled_history(ticker, days=1825))
         year = bool(re.search(r"\b52\b|\byear", text, re.IGNORECASE))
-        prices = prices.tail(252 if year else len(prices))
+        prices = prices.iloc[year_from(prices["day"]) if year else 0:]
         low = bool(re.search(r"\blow(?:est)?\b", text, re.IGNORECASE))
         peak, last = prices.loc[prices["low"].idxmin() if low else prices["high"].idxmax()], prices.iloc[-1]
         level, span = float(peak["low" if low else "high"]), "the last year" if year else f"the prices we hold, which start in {prices['date'].iloc[0]:%B %Y}"
@@ -348,7 +350,7 @@ def _index_looked_up(text: str) -> Said | None:
             more,
         )
     kind, when = kind_of(text), when_meant(text)
-    if index_in(text) and not kind and when and when.first <= _now().date() and not _asks_how(text):  # "Nifty on 5 March 2024".
+    if index_in(text) and not kind and when and when.first <= this_moment().date() and not _asks_how(text):  # "Nifty on 5 March 2024".
         kind, text = "PRICE", f"{text} price"
     if not kind or (kind == "TECHNICAL" and not index_in(text)):
         return None
@@ -369,7 +371,7 @@ def _how_it_did(text: str) -> Said | None:
     for ticker, (short, pattern) in INDICES.items():  # "How are Nifty and Sensex doing?"
         if index and ticker != index and pattern.search(text):
             said += f"\n\n{_index_did(short, ticker, rows, newest)}"
-    if _WHY.search(text):
+    if WHY.search(text):
         said += " Prices show the move and not the reason."
         word = "Nifty" if index else part.called.split()[0]
         news = _headlines("Nifty OR Sensex", r"\b(?:nifty|sensex)\b") if index else _headlines(f'"{word} stocks" OR "Nifty {word}"', rf"\b{re.escape(word)}")
@@ -377,28 +379,26 @@ def _how_it_did(text: str) -> Said | None:
     return Said(said, ["Show me the biggest gainers on the last trading day", "Which sector did best over the last month?", "How are banks doing?" if index else "How did the market do this week?"])
 
 
-def _latest(ticker: str) -> tuple[list[float], date, bool]:
-    """The closes of the last year, the day of the last one, and whether that day's session is still on."""
-    bars, quote, now = get_chart_data(ticker, "1y"), get_latest_quote(ticker) or {}, _now()
-    closes, day, quoted = [float(close) for close in bars["close"]], str(bars["date"].iloc[-1])[:10], str(quote.get("day") or "")
+def _latest(ticker: str) -> tuple[list[str], list[float], bool]:
+    """The days and closes of the last year, and whether the session of the last day is still on."""
+    bars, quote, now = prepared(get_rescaled_history(ticker, days=400)), get_latest_quote(ticker) or {}, this_moment()
+    days, closes, quoted = bars["day"].tolist(), bars["close"].tolist(), str(quote.get("day") or "")
     on = quoted == now.date().isoformat() and OPENS <= now.time() < CLOSES
     # The quote counts while the market is open and where the day's bar is missing. After the close the bar is exact.
-    if quote.get("price") and (quoted > day or (quoted == day and on)):
-        closes, day = [*(closes[:-1] if quoted == day else closes), float(quote["price"])], quoted
-    return closes, date.fromisoformat(day), on
+    if quote.get("price") and (quoted > days[-1] or (quoted == days[-1] and on)):
+        kept = -1 if quoted == days[-1] else None
+        days, closes = [*days[:kept], quoted], [*closes[:kept], float(quote["price"])]
+    return days, closes, on
 
 
 def _index_did(text: str, ticker: str, rows: list[dict[str, Any]], newest: str) -> str:
-    closes, day, on = _latest(ticker)
-    spans, name = spans_meant(text), index_name(ticker)
-    moves = {span: (closes[-1] / closes[-1 - SPANS[span][0]] - 1) * 100 if len(closes) > SPANS[span][0] else None for span in spans}
-    if "year" in spans and moves["year"] is None and len(closes) > 230:  # A year has 245 to 250 sessions.
-        moves["year"] = (closes[-1] / closes[0] - 1) * 100
+    days, closes, on = _latest(ticker)
+    day, spans, name = date.fromisoformat(days[-1]), spans_meant(text), index_name(ticker)
+    moves = {span: move_over(days, closes, span) for span in spans}
     started, so_far = this_year(text), None
     if started:
-        prices = prepared(get_rescaled_history(ticker, days=1825))
-        before = prices[prices["day"] <= started.isoformat()]
-        so_far = (closes[-1] / float(before["close"].iloc[-1]) - 1) * 100 if len(before) else None
+        before = [close for when, close in zip(days, closes) if when <= started.isoformat()]
+        so_far = (closes[-1] / before[-1] - 1) * 100 if before else None
     if so_far is not None:
         moves["year"] = so_far
     corrected, level = not_so(text, name, moves), money(closes[-1], ticker)
@@ -410,7 +410,7 @@ def _index_did(text: str, ticker: str, rows: list[dict[str, Any]], newest: str) 
     else:
         said = [f"{corrected}{it} closed at {level} on {_day(day)}."]
     in_a_row = _in_a_row(moves, day)
-    said.append(f"It {in_a_row if so_far is None else in_a_row.replace(SPANS['year'][2], f'so far in {day.year}')}.")
+    said.append(f"It {in_a_row if so_far is None else in_a_row.replace(SPANS['year'].words, f'so far in {day.year}')}.")
     changes = [float(row["change_pct"]) for row in rows if row.get("change_pct") is not None]
     # Who asks "what is Nifty at?" wants the number.
     if not re.search(r"\bmarkets?\b|\bwhy\b|\bhow\b|\bwhat happened\b", text, re.IGNORECASE) or ticker not in {"^NSEI", "^BSESN"} or len(changes) < 500:
@@ -420,10 +420,10 @@ def _index_did(text: str, ticker: str, rows: list[dict[str, Any]], newest: str) 
         said.append(f"{'That day' if newest == day.isoformat() else f'On {long_day(newest)}'} {up:,} NSE shares rose and {down:,} fell. The typical one {_moved(median(changes))}.")
     span = "week" if "week" in spans else spans[-1]
     sectors = {str(row["sector"]) for row in rows if row.get("sector")}
-    did = sorted((move, sector) for sector in sectors if (move := _middle([row for row in rows if row.get("sector") == sector], SPANS[span][1])) is not None)
+    did = sorted((move, sector) for sector in sectors if (move := _middle([row for row in rows if row.get("sector") == sector], SPANS[span].column)) is not None)
     if len(did) > 5:
         best, worst = (f"{SECTOR_WORDS.get(sector, sector)} shares did {how} ({_moved(move)})" for (move, sector), how in ((did[-1], "best"), (did[0], "worst")))
-        said.append(f"{SPANS[span][2].replace('over', 'Over', 1)} {best} and {worst}.")
+        said.append(f"{SPANS[span].words.replace('over', 'Over', 1)} {best} and {worst}.")
     return " ".join(said)
 
 
@@ -431,17 +431,17 @@ def _part_did(text: str, part: Part, rows: list[dict[str, Any]], newest: str) ->
     shares, spans = _shares_of(part.which, rows), spans_meant(text)
     if len(shares) < 3:
         return None
-    moves = {span: _middle(shares, SPANS[span][1]) for span in spans}
+    moves = {span: _middle(shares, SPANS[span].column) for span in spans}
     what = f"The typical {part.called} share"
     corrected = not_so(text, what, moves)
     said = [f"{corrected}{'It' if corrected else what} {_in_a_row(moves, date.fromisoformat(newest))}."]
     span = "week" if "week" in spans else spans[-1]
-    column = SPANS[span][1]
+    column = SPANS[span].column
     known = sorted((row for row in sorted(shares, key=lambda row: float(row.get("market_cap_cr") or 0), reverse=True)[:20] if row.get(column) is not None), key=lambda row: float(row[column]))
     if len(known) > 3:
         best, worst = known[-1], known[0]
         among = f"Among the {len(known)} largest" if len(shares) > len(known) else f"Among these {len(known)}"
-        said.append(f"{among}, {_company(best)} did best {SPANS[span][2]} ({_moved(float(best[column]))}) and {_company(worst)} worst ({_moved(float(worst[column]))}).")
+        said.append(f"{among}, {_company(best)} did best {SPANS[span].words} ({_moved(float(best[column]))}) and {_company(worst)} worst ({_moved(float(worst[column]))}).")
     return " ".join(said)
 
 
@@ -478,7 +478,7 @@ _OTHER_CALLS = re.compile(r"\b(?:call options?|put options?|earnings call|margin
 
 
 def _is_over(target: date) -> bool:
-    now = _now()
+    now = this_moment()
     return target < now.date() or (target == now.date() and now.time() >= CLOSES)
 
 
@@ -521,11 +521,12 @@ def call_on(question: str, symbol: str, name: str) -> Said | None:
         if not _A_CALL_ON_IT.search(question):
             return None  # "Why TCS?" and "Which stop-loss for TCS?" are about something else.
         nobody = "Nobody can know that. " if re.search(r"\bwill\b|\bpredict", question, re.IGNORECASE) else ""
-        others = f" Its call{'s' * (len(signals) != 1)} for that day {'were' if over and len(signals) != 1 else 'was' if over else 'are' if len(signals) != 1 else 'is'} on {_and([_named(signal) for signal in signals])}." if signals else ""
+        others = f" Its call{'s' * (len(signals) != 1)} for that day {'were' if over and len(signals) != 1 else 'was' if over else 'are' if len(signals) != 1 else 'is'} on {in_a_list([_named(signal) for signal in signals])}." if signals else ""
         return Said(f"{nobody}Bullseye {'had' if over else 'has'} no call on {name} for {_day(target)}.{others} It reads 200 large shares every evening, calls at most three of them, and gives a target only for those.", more)
     sell, forecast = mine.get("direction") == "SELL", _forecast(mine)
     plan, seen = forecast.get("plan") or {}, [str(reason) for reason in forecast.get("context") or []]
-    levels = f" The target is {money(plan['target_price'])} and the stop-loss {money(plan['stop_price'])}." if plan_only and plan.get("target_price") and plan.get("stop_price") else ""
+    target_at, stop_at, limit = (money(order_price(float(plan[key]))) if plan.get(key) else None for key in ("target_price", "stop_price", "skip_below" if sell else "skip_above"))
+    levels = f" The target is {target_at} and the stop-loss {stop_at}." if plan_only and plan.get("target_price") and plan.get("stop_price") else ""
     said = [
         f"Bullseye {'had' if over else 'has'} a {'sell' if sell else 'buy'} call on {name} for {_day(target)}."
         + (levels or f" The model {'gave' if over else 'gives'} it a {_chance(mine):.0f}% chance of {'trailing' if sell else 'beating'} the market that day.")
@@ -535,10 +536,9 @@ def call_on(question: str, symbol: str, name: str) -> Said | None:
         said.append(f"What stood out in its prices {evening}: {'; '.join(_small_start(reason) for reason in seen)}. The model weighs many such numbers together, so none of them alone is the reason.")
     if plan.get("target_price") and plan.get("stop_price") and not over:
         first, last, skip = ("sell", "buy back", "below") if sell else ("buy", "sell", "above")
-        limit = plan.get("skip_below" if sell else "skip_above")
         said.append(
-            f"The plan: {first} at the 9:15 open{f', unless it opens {skip} {money(limit)}' if limit else ''}. {last.capitalize()} at {money(plan['target_price'])} or at the close, "
-            f"and get out at {money(plan['stop_price'])} if it {'rises' if sell else 'falls'} instead."
+            f"The plan: {first} at the 9:15 open{f', unless it opens {skip} {limit}' if limit else ''}. {last.capitalize()} at {target_at} or at the close, "
+            f"and get out at {stop_at} if it {'rises' if sell else 'falls'} instead."
         )
     said.append("The model is often wrong, and this is research, not advice.")
     return Said("\n\n".join(said), more)
@@ -556,11 +556,11 @@ def _calls(text: str) -> Said | None:
     run, signals = listed.get("model_run") or {}, listed.get("signals") or []
     if not run.get("target_date"):
         return None
-    now, target = _now(), date.fromisoformat(str(run["target_date"])[:10])
+    now, target = this_moment(), date.fromisoformat(str(run["target_date"])[:10])
     over = _is_over(target)
     sells, buys = ([_named(signal) for signal in signals if signal.get("direction") == side] for side in ("SELL", "BUY"))
     chances = [_chance(signal) for signal in signals]
-    sides = [f"{_count(len(names))} {side} call{'s' * (len(names) != 1)}: {_and(names)}" for side, names in (("buy", buys), ("sell", sells)) if names]
+    sides = [f"{_count(len(names))} {side} call{'s' * (len(names) != 1)}: {in_a_list(names)}" for side, names in (("buy", buys), ("sell", sells)) if names]
     when = "today" if target == now.date() else f"for {_day(target)}"
     if over:
         lead = f"The last list was {'today' if target == now.date() else _day(target)}'s and that session is over. The next one comes out this evening, after the market has closed."
@@ -581,7 +581,7 @@ def _calls(text: str) -> Said | None:
     return Said(" ".join(said), ["How accurate are your calls?", *([f"How has {(sells or buys)[0]} done over the last year?"] if sells or buys else []), "How did the market do this week?"])
 
 
-def _and(names: list[str]) -> str:
+def in_a_list(names: list[str]) -> str:
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 

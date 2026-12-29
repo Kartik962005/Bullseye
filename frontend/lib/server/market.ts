@@ -79,6 +79,29 @@ const round = (value: unknown, digits: number) => {
   const v = typeof value === 'string' ? Number(value) : value;
   return typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(digits)) : null;
 };
+
+/** A share without a price for so long is suspended, merged into another, or listed under a new code. */
+const GONE_AFTER_DAYS = 14;
+/** The code of each NSE company that changed it, by the one it had. */
+const NEW_CODE = new Map(STOCKS.flatMap(stock => (stock.was && stock.exchange === 'NSE' ? [[stock.was, stock.symbol] as const] : [])));
+
+/** The shares with a price, as they are on the table's newest day (the backend reads it the same way: stock_snapshot_service).
+ *  Yahoo keeps an old code going for weeks, a day behind the new one. The few shares that did not trade on the
+ *  last day stay; their change and volume are of another day and count as unknown. */
+function tradingNow(raw: Raw[]) {
+  const priced = raw.flatMap(row => {
+    const price = round(row.price, 2);
+    return price !== null && price > 0 ? { row, price, symbol: String(row.symbol), day: String(row.latest_date ?? '').slice(0, 10) } : [];
+  });
+  const days = new Map<string, number>();
+  for (const { day } of priced) if (day) days.set(day, (days.get(day) ?? 0) + 1);
+  const asOf = [...days].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]))[0]?.[0] ?? null;
+  const oldest = asOf ? new Date(Date.parse(asOf) - GONE_AFTER_DAYS * 86_400_000).toISOString().slice(0, 10) : '';
+  const here = new Set(priced.map(({ symbol }) => symbol));
+  const shares = priced.filter(({ symbol, day }) => day >= oldest && !here.has(NEW_CODE.get(symbol) ?? '')).map(share => ({ ...share, late: asOf !== null && share.day < asOf }));
+  return { asOf, shares };
+}
+
 const away = (price: number | null, from: unknown) => {
   const base = Number(from);
   return price !== null && base > 0 ? round((price / base - 1) * 100, 1) : null;
@@ -90,41 +113,34 @@ async function build(): Promise<MarketFile> {
     return fromScreener();
   });
   if (raw.length < 500) throw new Error(`The market table came back with only ${raw.length} shares`);
-  const sectors = [...new Set(raw.map(row => String(row.sector ?? '')))].sort();
-  const days = new Map<string, number>();
-  const rows: MarketFile['rows'] = [];
-  for (const row of raw) {
-    const price = round(row.price, 2);
-    if (price === null || price <= 0) continue;
-    const day = String(row.latest_date ?? '').slice(0, 10);
-    if (day) days.set(day, (days.get(day) ?? 0) + 1);
-    const symbol = String(row.symbol);
-    rows.push([
-      symbol,
-      shareName(symbol, row.name as string | null),
-      sectors.indexOf(String(row.sector ?? '')),
-      price,
-      round(row.change_pct, 2),
-      round(row.market_cap_cr, 0),
-      round(row.trailing_pe, 1),
-      round(row.price_to_book, 2),
-      round(row.roe, 1),
-      round(row.debt_to_equity, 2),
-      round(row.dividend_yield, 2),
-      round(row.profit_growth, 1),
-      round(row.ret_1m, 1),
-      round(row.ret_1y, 1),
-      round(row.rsi14, 0),
-      away(price, row.high_52w),
-      away(price, row.sma200),
-      round(row.vol_ratio, 2),
-    ]);
-  }
+  const { asOf, shares } = tradingNow(raw);
+  const sectors = [...new Set(shares.map(({ row }) => String(row.sector ?? '')))].sort();
+  const rows: MarketFile['rows'] = shares.map(({ row, price, symbol, late }) => [
+    symbol,
+    shareName(symbol, row.name as string | null),
+    sectors.indexOf(String(row.sector ?? '')),
+    price,
+    late ? null : round(row.change_pct, 2),
+    round(row.market_cap_cr, 0),
+    round(row.trailing_pe, 1),
+    round(row.price_to_book, 2),
+    round(row.roe, 1),
+    round(row.debt_to_equity, 2),
+    round(row.dividend_yield, 2),
+    round(row.profit_growth, 1),
+    round(row.ret_1m, 1),
+    round(row.ret_1y, 1),
+    round(row.rsi14, 0),
+    away(price, row.high_52w),
+    away(price, row.sma200),
+    late ? null : round(row.vol_ratio, 2),
+  ]);
   const known = new Set(rows.map(row => row[0]));
+  // The everyday names in shareName go by NSE code; in New York, HAL is Halliburton.
   const others = STOCKS.filter(stock => (stock.exchange === 'BSE' ? !known.has(stock.symbol) : stock.exchange !== 'NSE')).map(
-    stock => [stock.symbol, shareName(stock.symbol, stock.name), stock.ticker, stock.exchange] as [string, string, string, string],
+    stock => [stock.symbol, stock.exchange === 'BSE' ? shareName(stock.symbol, stock.name) : stock.name, stock.ticker, stock.exchange] as [string, string, string, string],
   );
-  return { asOf: [...days].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null, sectors, rows, others };
+  return { asOf, sectors, rows, others };
 }
 
 async function copy() {
@@ -138,7 +154,7 @@ copy.toString = () => 'market';
 
 /** The one copy behind every page: made again every half hour, and at once when the backend has
  *  written the table (refreshMarket). If a half-hourly one fails, the last good copy stays. */
-const kept = unstable_cache(copy, ['market-table-2'], { revalidate: 1800, tags: ['market'] });
+const kept = unstable_cache(copy, ['market-table-3'], { revalidate: 1800, tags: ['market'] });
 
 export const marketFile = async (): Promise<MarketFile> => (await kept()).file;
 

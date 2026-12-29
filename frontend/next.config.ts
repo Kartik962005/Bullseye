@@ -1,5 +1,7 @@
 import type { NextConfig } from "next";
 
+import { STOCKS } from "./app/stocks";
+
 const nextConfig: NextConfig = {
   // Dev-only. The server binds 0.0.0.0, so it is reachable as 127.0.0.1 and via
   // the LAN IP, but Next only trusts `localhost` by default and blocks
@@ -24,9 +26,13 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  // Links from before a share had a page of its own.
   async redirects() {
-    return [{ source: '/', has: [{ type: 'query', key: 'ticker', value: '(?<ticker>[A-Za-z0-9.&^=-]+)' }], destination: '/stock/:ticker', permanent: true }];
+    return [
+      // Links from before a share had a page of its own.
+      { source: '/', has: [{ type: 'query', key: 'ticker', value: '(?<ticker>[A-Za-z0-9.&^=-]+)' }], destination: '/stock/:ticker', permanent: true },
+      // Companies that changed their code.
+      ...STOCKS.flatMap(({ was, ticker }) => (was ? [{ source: `/stock/:old(${was}|${was}\\.NS)`, destination: `/stock/${ticker}`, permanent: true }] : [])),
+    ];
   },
 };
 

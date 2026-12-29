@@ -8,6 +8,7 @@
 
 export const NSE_HOLIDAYS: Record<string, string> = {
   // 2026, NSE equity segment (weekday closures only)
+  '2026-01-15': 'the municipal elections in Maharashtra',
   '2026-01-26': 'Republic Day',
   '2026-03-03': 'Holi',
   '2026-03-26': 'Shri Ram Navami',

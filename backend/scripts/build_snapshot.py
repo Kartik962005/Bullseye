@@ -7,9 +7,10 @@ Run from backend:
 
 .github/workflows/daily-snapshot.yml runs it on trading days. GitHub starts that hours
 late, so the day's closes do not wait for it: the web server puts them in the table soon
-after the close (app/services/closing_prices.py). This run then works the prices out again
-from full histories, packs five years of prices of the largest companies for testing a rule
-on many shares (app/services/scan_prices.py), and asks Yahoo for every company's own figures.
+after the close (app/services/closing_prices.py). This run then takes in the companies that
+are new on the exchange (app/services/listed_companies.py), works the prices out again from
+full histories, packs five years of prices of the largest companies for testing a rule on many
+shares (app/services/scan_prices.py), and asks Yahoo for every company's own figures.
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ REPO_ROOT = BACKEND_ROOT.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.services import scan_prices  # noqa: E402
-from app.services.closing_prices import tell_site  # noqa: E402
+from app.services import listed_companies, scan_prices  # noqa: E402
+from app.services.closing_prices import CLOSES_NEEDED, tell_site  # noqa: E402
 from app.services.daily_signal_engine.market_calendar import IST, last_closed_session  # noqa: E402
 from app.services.data_service import _completed_bars, get_snapshot_fundamentals  # noqa: E402
 from app.services.screener_service import (  # noqa: E402
@@ -41,6 +42,7 @@ from app.services.screener_service import (  # noqa: E402
     _technical_metrics,
     _ticker_frame,
 )
+from app.services.spans import move_over  # noqa: E402
 from app.services.stock_snapshot_service import (  # noqa: E402
     CLOSING_SOURCE,
     FULL_SESSION_SHARE,
@@ -66,8 +68,14 @@ COMPANY_GROUP = 40
 COMPANY_TRIES = 3
 COMPANY_PAUSE_SECONDS = 60
 COMPANY_MINUTES = 35
-# So many shares without any company figure are worth a run of their own.
-MANY_WITHOUT_FIGURES = 50
+# So many shares without any company figure are worth a run of their own. Yahoo has none for some 40 small ones.
+MANY_WITHOUT_FIGURES = 120
+# What _technical_metrics calls the figures that need a number of days, and those that look back to a date.
+_DAYS_NEEDED = {
+    "sma20": "sma20", "sma50": "sma50", "sma200": "sma200", "ema20": "ema20", "volume_sma20": "sma20", "volume_ratio_20": "sma20",
+    "rsi14": "rsi14", "mfi14": "rsi14", "atr14": "rsi14",
+}  # fmt: skip
+_LOOKS_BACK = {"return_1w_pct": "week", "return_1m_pct": "month", "return_3m_pct": "quarter", "return_6m_pct": "half", "return_1y_pct": "year"}
 
 
 class ClosesMissing(RuntimeError):
@@ -195,10 +203,12 @@ def _technical_rows_for_batch(batch: list[dict[str, Any]], period: str) -> dict[
         try:
             # Today's price is not a close until the session is over.
             frame = _completed_bars(_ticker_frame(download, ticker).dropna())
-            if len(frame) < 60:
-                print(f"[Snapshot] skipped {ticker}: insufficient OHLCV rows ({len(frame)})")
+            if len(frame) < 2:
+                print(f"[Snapshot] skipped {ticker}: {len(frame)} days of prices")
                 continue
             metrics = _technical_metrics(frame, 5)
+            metrics.update({name: None for name, like in _DAYS_NEEDED.items() if len(frame) < CLOSES_NEEDED[like]})
+            metrics.update({name: None for name, span in _LOOKS_BACK.items() if move_over(frame["date"], frame["close"], span) is None})
             latest = frame.iloc[-1]
             prev = frame.iloc[-2] if len(frame) >= 2 else None
             today_open = _num(latest.get("Open") if "Open" in latest else latest.get("open"))
@@ -361,6 +371,8 @@ def run_snapshot_build(
         stocks = stocks[:limit]
 
     stored = {str(row["ticker"]): row for row in read_stored()}
+    if whole_table:
+        stocks = listed_companies.known(stocks, stored, session)
     built = sum(_is_built(stored.get(stock["ticker"]), session) for stock in stocks)
     empty = {ticker for ticker, row in stored.items() if not _has_figures(row)}.intersection(stock["ticker"] for stock in stocks)
     print(
@@ -378,11 +390,14 @@ def run_snapshot_build(
         try:
             if whole_table:
                 _wait_for_closes(stocks, session, now)
+                stocks = listed_companies.as_listed_now(stocks)
             records = build_price_records(stocks, stored, period=period, batch_size=batch_size)
-            current = sum(has_close_of(record, session) for record in records)
-            print(f"[Snapshot] {current} of {len(stocks)} have the closing price of {session}")
-            if whole_table and current < FULL_SESSION_SHARE * len(stocks):
-                raise ClosesMissing(f"Yahoo gave the closing price of {session} for only {current} of {len(stocks)} shares.")
+            # Some of the new companies have no prices yet, which says nothing about the closes.
+            expected = {stock["ticker"] for stock in stocks if stock["ticker"] in stored} or {stock["ticker"] for stock in stocks}
+            current = sum(has_close_of(record, session) for record in records if record["ticker"] in expected)
+            print(f"[Snapshot] {current} of {len(expected)} have the closing price of {session}, and {len(records)} of {len(stocks)} have prices")
+            if whole_table and current < FULL_SESSION_SHARE * len(expected):
+                raise ClosesMissing(f"Yahoo gave the closing price of {session} for only {current} of {len(expected)} shares.")
             if not dry_run:
                 written = upsert_snapshot_rows(records)
             stored.update({record["ticker"]: {**stored.get(record["ticker"], {}), **record} for record in records})
@@ -397,7 +412,7 @@ def run_snapshot_build(
     # Shares without figures first; the others in a new order each day, in case time runs out.
     due = [stock for stock in stocks if stock["ticker"] in stored and (prices_due or stock["ticker"] in empty)]
     random.Random(session.toordinal()).shuffle(due)
-    due.sort(key=lambda stock: stock["ticker"] not in empty)
+    due.sort(key=lambda stock: _has_figures(stored[stock["ticker"]]))
     if dry_run:
         print(f"[Snapshot] dry run: company figures of {len(due)} shares would be asked for; nothing was written")
         return {"requested": len(stocks), "written": 0, "company_figures": 0, "dry_run": True}

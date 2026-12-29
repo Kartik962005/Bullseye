@@ -43,6 +43,14 @@ class WhenTests(OnThatDay):
         self.assertEqual(when_meant("in Feb 2024").whole, "February 2024")
         self.assertEqual(when_meant("end of 2023"), When(date(2023, 12, 31), date(2023, 12, 31)))
 
+    def test_a_month_without_its_year_is_the_latest_one(self):
+        for text, month in (("since March", "March 2026"), ("in October", "October 2026"), ("since the start of December", "December 2026"), ("in Jan", "January 2026")):
+            with self.subTest(text):
+                self.assertEqual(when_meant(text).whole, month)
+        with mock.patch.object(lookup, "today", return_value=date(2026, 6, 10)):
+            self.assertEqual(when_meant("since October").whole, "October 2025")
+        self.assertIsNone(when_meant("What may it do next?"))
+
 
 class KindTests(OnThatDay):
     def test_what_a_question_supposes(self):

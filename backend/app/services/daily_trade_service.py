@@ -2843,9 +2843,11 @@ def _grade_tracked_calls(review_day: date, history_by_ticker: dict[str, pd.DataF
     for run in _runs_to_track(review_day):
         horizon = int(run.get("horizon") or 1)
         start = date.fromisoformat(str(run["target_date"])[:10])
+        if _window_sessions(start, horizon)[-1] > review_day:
+            continue  # Not closed yet. Prices tell that too, but they are those of 200 shares, after every restart.
         benchmark = _benchmark_move(start, horizon, run.get("market") or DEFAULT_MARKET, history_by_ticker)
         if benchmark is None:
-            continue  # the window has not closed yet
+            continue  # the prices of its last session are not there yet
         tracked: dict[str, dict[str, int]] = {}
         for side, tickers in (run.get("tracking") or {}).items():
             sign = 1 if side == "buy" else -1

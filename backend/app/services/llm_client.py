@@ -16,6 +16,7 @@ official SDK because it is already a project dependency.
 
 import os
 import re
+from collections.abc import Callable
 
 import requests
 
@@ -347,6 +348,54 @@ def chat(
     if not attempted:
         raise RuntimeError("No LLM provider configured. Set GROQ_API_KEY (and ideally a fallback key).")
     raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+
+
+def numbers_not_in(answer: str, facts: str) -> list[str]:
+    """The numbers of an answer that the facts do not hold, not even rounded. "200-day" and "6 months" are no numbers."""
+    known = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", facts.replace(",", ""))]
+    said = re.sub(r"\b\d+[\s-]*(?:day|session|week|month|year)s?\b", " ", answer.replace(",", ""), flags=re.IGNORECASE)
+    made_up = [
+        number
+        for number in re.findall(r"\d+(?:\.\d+)?", said)
+        if not any(abs(one - float(number)) <= 0.51 * 10 ** -len(number.partition(".")[2]) for one in known)
+    ]
+    # Spelled out, a number cannot be checked, and nobody reads it with pleasure.
+    return made_up + re.findall(r"\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:-\w+)?\b(?= (?:per ?cent|point|of|trades))", answer.lower())
+
+
+_NUMBER = r"(-?\d+(?:\.\d+)?)"
+_STAY = r"(?:(?!,|[.!?]\s| and | but | while | though | although |higher|lower)[^;\d])"  # Within what is said of one figure.
+_BESIDE = re.compile(
+    rf"\b(?:(?P<more>higher)|lower)\b{_STAY}{{0,60}}?{_NUMBER}{_STAY}{{0,40}}?\b(?:versus|vs\.?|compared (?:with|to)|against|than)(?!\w){_STAY}{{0,60}}?{_NUMBER}|"
+    rf"{_NUMBER}[^;,\d]{{0,12}}\bis (?:much |far |slightly )?(?:(?P<above>higher)|lower) than{_STAY}{{0,60}}?{_NUMBER}",
+    re.IGNORECASE,
+)
+
+
+def wrong_way_round(answer: str) -> list[str]:
+    """What an answer calls lower though it is higher: "a lower price-to-book of 2.28 compared with 2.15"."""
+    wrong = []
+    for found in _BESIDE.finditer(answer.replace(",", "") if re.search(r"\d,\d", answer) else answer):
+        first, second = (float(number) for number in ((found[2], found[3]) if found[2] else (found[4], found[6])))
+        more = bool(found["more"] or found["above"])
+        if (first < second) if more else (first > second):
+            wrong.append(f"{first:g} is not {'higher' if more else 'lower'} than {second:g}")
+    return wrong
+
+
+def chat_with_facts(messages: list[dict], facts: str, mixed_up: Callable[[str], list[str]] | None = None, **options) -> dict | None:
+    """chat() for an answer that may use only given numbers. `mixed_up` finds those that are said of something else.
+    The model is told once what is wrong; None means that it did it again."""
+    wrong: list[str] = []
+    for _ in range(2):
+        result = chat(messages, **options)
+        wrong = numbers_not_in(result["text"], facts) or [*wrong_way_round(result["text"]), *(mixed_up(result["text"]) if mixed_up else [])]
+        if not wrong:
+            return result
+        again = f"This does not fit what you were given: {', '.join(wrong)}. Write the answer again with only the numbers you have, in digits, and each for what it is."
+        messages = [*messages, {"role": "assistant", "content": result["text"]}, {"role": "user", "content": again}]
+    print(f"[LLM] an answer was put in fixed words: the model got {wrong} wrong twice")
+    return None
 
 
 def any_provider_available() -> bool:

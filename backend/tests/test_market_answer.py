@@ -57,9 +57,8 @@ class WithNumbers(unittest.TestCase):
 
     def setUp(self):
         for where, name, value in (
-            (market, "_now", lambda: datetime.fromisoformat(self.now).replace(tzinfo=IST)),
+            (market, "this_moment", lambda: datetime.fromisoformat(self.now).replace(tzinfo=IST)),
             (lookup, "today", lambda: date.fromisoformat(self.now[:10])),
-            (market, "get_chart_data", lambda ticker, period: NIFTY),
             (market, "get_latest_quote", lambda ticker: self.quote),
             (market, "get_rescaled_history", lambda ticker, days: NIFTY),
             (lookup, "get_rescaled_history", lambda ticker, days: NIFTY),
@@ -188,8 +187,9 @@ class CallTests(WithNumbers):
                 self.assertTrue(said.startswith("Bullseye has a sell call on Swiggy for Monday 28 December 2026. The model gives it a 61% chance of trailing the market that day."), said)
                 self.assertIn("on 24 December 2026: up 12.6% over 20 sessions; RSI 17: heavily sold.", said)
         said = call_on("What is the target?", "SWIGGY", "Swiggy").text
-        self.assertIn("The target is ₹191.51 and the stop-loss ₹220.35.", said)
-        self.assertIn("Buy back at ₹191.51 or at the close, and get out at ₹220.35 if it rises instead.", said)
+        # In a broker's steps of 5 paise, as in the mail: the plan says 191.51 and 203.83.
+        self.assertIn("The target is ₹191.50 and the stop-loss ₹220.35.", said)
+        self.assertIn("unless it opens below ₹203.85. Buy back at ₹191.50 or at the close, and get out at ₹220.35 if it rises instead.", said)
 
     def test_a_share_that_is_not(self):
         said = call_on("Will it go up tomorrow?", "TCS", "TCS").text

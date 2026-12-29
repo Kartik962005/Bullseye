@@ -90,7 +90,9 @@ export function Stocks({ first, shares, asOf, q = '', sql = '', still }: Props &
       return { rows, columns: MAIN, start: LARGEST, title: `${inr(rows.length, 0)} ${sector ? `${label} ` : ''}shares` };
     }
     const rows = inSector(found.rows).map(rowOfShare);
-    if (!sector) rows.push(...found.others.map(o => ({ sym: `${o.sym}, ${o.exchange}`, name: o.name, href: `/stock/${encodeURIComponent(o.ticker)}`, hue: 'slate' as const, n: {} })));
+    const others = sector ? [] : found.others.map(o => ({ sym: `${o.sym}, ${o.exchange}`, name: o.name, href: `/stock/${encodeURIComponent(o.ticker)}`, hue: 'slate' as const, n: {} }));
+    if (found.othersFirst) rows.unshift(...others);
+    else rows.push(...others);
     const rule = found.kind === 'screen' ? found.columns.map(key => COLUMN_OF[key]).filter(id => id !== 'off200' && !['price', 'change', 'mcap'].includes(id)) : [];
     const columns = found.kind === 'screen' ? [...['price', 'change', ...rule, ...MAIN.filter(id => !['price', 'change', 'mcap', ...rule].includes(id))].slice(0, 7), 'mcap'] : MAIN;
     const sorted = found.sort ? COLUMN_OF[found.sort] : null;

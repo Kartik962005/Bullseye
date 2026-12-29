@@ -90,14 +90,18 @@ def _signed_pct(value: float) -> str:
     return f"{'+' if value >= 0 else '-'}{abs(value) * 100:.1f}%"
 
 
-def _order_price(price: float) -> str:
+def order_price(price: float) -> float:
     """A price a broker will take: whole ticks, coarser for dearer stocks.
 
     NSE ticks run from 1 paisa to 5 rupees by price band; a multiple of the
     coarser steps here is valid under each band (and under the older 5 paise).
     """
     step = 0.05 if price < 1000 else 0.1 if price < 5000 else 0.5 if price < 10000 else 1.0 if price < 20000 else 5.0
-    return f"₹{round(round(price / step) * step, 2):,.2f}"
+    return round(round(price / step) * step, 2)
+
+
+def _order_price(price: float) -> str:
+    return f"₹{order_price(price):,.2f}"
 
 
 def _pretty(iso: Any) -> str:

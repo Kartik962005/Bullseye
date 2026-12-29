@@ -68,7 +68,10 @@ function toCall(pick: Pick & { sector?: string | null }, series: Series, hue: Ca
   };
 }
 
-const COMPANY = new Map<string, string>(STOCKS.filter(stock => stock.exchange === 'NSE').map(stock => [stock.symbol, stock.name]));
+/** Names by NSE code, and by the code a company had when it was called. */
+const COMPANY = new Map<string, string>(
+  STOCKS.filter(stock => stock.exchange === 'NSE').flatMap(stock => [stock.symbol, stock.was ?? stock.symbol].map(code => [code, stock.name] as [string, string])),
+);
 const namesIn = (record: LiveRecord | null) =>
   Object.fromEntries([...new Set((record?.sessions ?? []).flatMap(session => session.calls.map(call => call.symbol)))].map(symbol => [symbol, shareName(symbol, COMPANY.get(symbol))]));
 

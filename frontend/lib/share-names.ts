@@ -17,19 +17,21 @@ const KNOWN: Record<string, string> = {
   HUDCO: 'HUDCO',
   ICICIAMC: 'ICICI Prudential AMC',
   ICICIGI: 'ICICI Lombard',
-  ICICIPRULI: 'ICICI Prudential Life',
+  ICICILIFE: 'ICICI Life',
   IRCTC: 'IRCTC',
   IREDA: 'IREDA',
   IRFC: 'IRFC',
   LICHSGFIN: 'LIC Housing Finance',
   LICI: 'LIC',
   'M&MFIN': 'Mahindra Finance',
+  MANIPALHOS: 'Manipal Hospitals',
   MCX: 'MCX',
   MOTHERSON: 'Samvardhana Motherson',
   MOTILALOFS: 'Motilal Oswal',
   OFSS: 'Oracle Financial Services',
   ONGC: 'ONGC',
   POWERGRID: 'Power Grid',
+  PRISMOYO: 'OYO',
   RVNL: 'Rail Vikas Nigam',
   SBICARD: 'SBI Card',
   SBILIFE: 'SBI Life',
@@ -43,7 +45,9 @@ const KNOWN: Record<string, string> = {
   UNITDSPR: 'United Spirits',
 };
 
-const titled = (word: string) => (word.length > 4 ? word[0] + word.slice(1).toLowerCase() : word);
+/** Of a name in capitals: "GLASS WALL SYSTEM" is no shout, and "SS RETAIL" keeps its initials. */
+const PLAIN = new Set(['AIR', 'AND', 'BIO', 'FOOD', 'GAS', 'GOLD', 'HERO', 'HOME', 'LIFE', 'NEW', 'OIL', 'RAYS', 'TEA', 'WALL']);
+const titled = (word: string) => (word === 'OF' ? 'of' : word.length > 4 || PLAIN.has(word) ? word[0] + word.slice(1).toLowerCase() : word);
 
 export function shareName(symbol: string, company?: string | null): string {
   if (KNOWN[symbol]) return KNOWN[symbol];

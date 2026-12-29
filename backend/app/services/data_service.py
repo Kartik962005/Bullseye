@@ -842,14 +842,14 @@ def get_chart_data(ticker: str, range_key: str = "1y"):
             if range_key in {"1m", "1mo"}:
                 df = df.tail(31).copy()
         else:
-            raw = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=True)
+            raw = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
             raw = _normalize_ohlcv_frame(raw.reset_index() if raw is not None else raw)
             df = raw
 
     if df.empty:
         raise ValueError(f"No valid chart data for ticker '{ticker}'.")
     if interval == "1d":
-        df = rescale_history(_traded_days(df))
+        df = _on_todays_scale(ticker, _traded_days(df))
         if len(df) > _WEEKLY_AFTER_BARS:
             df = _weekly(df)
     df = _short(df)
@@ -1079,7 +1079,7 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False,
         print(f"[Download] Yahoo chart API failed for {ticker}: {direct_error}")
         print(f"[Download] Fetching {ticker} from yfinance fallback...")
         try:
-            raw = yf.download(ticker, period=f"{days}d", progress=False, auto_adjust=True)
+            raw = yf.download(ticker, period=f"{days}d", progress=False, auto_adjust=False)
             df = _normalize_ohlcv_frame(raw.reset_index() if raw is not None else raw)
         except Exception as yf_error:
             print(f"[Download] yfinance fallback failed for {ticker}: {yf_error}")
@@ -1107,11 +1107,17 @@ def get_historical_data(ticker: str, days: int = 365, allow_stale: bool = False,
     return df
 
 
+def _on_todays_scale(ticker: str, bars: pd.DataFrame) -> pd.DataFrame:
+    """rescale_history, for shares that NSE and BSE keep within 20% a day. In New York a share may open at any
+    price: Nvidia's 33% jump of 23 Nov 2026 was read as a split, and the site had it 43% down that year, not 25%."""
+    return rescale_history(bars) if ticker.upper().endswith((".NS", ".BO")) else bars
+
+
 def get_rescaled_history(ticker: str, days: int = 365, allow_stale: bool = False) -> pd.DataFrame:
     """get_historical_data, with prices from before a demerger, bonus or split on today's
     scale. For everything that reads a price history as one line; only the sell list and
     the grading of its calls need the prices as Yahoo sends them."""
-    return rescale_history(get_historical_data(ticker, days=days, allow_stale=allow_stale))
+    return _on_todays_scale(ticker, get_historical_data(ticker, days=days, allow_stale=allow_stale))
 
 
 def _save_history(ticker: str, df: pd.DataFrame) -> None:

@@ -28,8 +28,13 @@ export function Look({ shares }: { shares: number }) {
     if (failed) retry();
   };
 
-  const rows = found?.rows.slice(0, MOST) ?? [];
-  const others = found?.others.slice(0, MOST - rows.length) ?? [];
+  const abroad = found?.othersFirst ? MOST : Math.max(0, MOST - (found?.rows.length ?? 0));
+  const others = (found?.others.slice(0, abroad) ?? []).map(other => (
+    <Go key={other.ticker} className="hit" href={`/stock/${encodeURIComponent(other.ticker)}`}>
+      <ShareLine name={other.name} sym={`${other.sym}, ${other.exchange}`} hue="slate" price={null} change={null} />
+    </Go>
+  ));
+  const rows = found?.rows.slice(0, MOST - others.length) ?? [];
   const total = (found?.rows.length ?? 0) + (found?.others.length ?? 0);
   const rule = found?.kind === 'screen' && found.sort && found.sort !== 'chg' ? found.sort : null;
 
@@ -73,6 +78,7 @@ export function Look({ shares }: { shares: number }) {
         {found && total > 0 && (
           <>
             <p className="ht">{found.title}</p>
+            {found.othersFirst && others}
             {rows.map(share => (
               <Go key={share.sym} className={`hit${rule ? ' ruled' : ''}`} href={sharePath(share.sym)}>
                 <ShareLine
@@ -91,11 +97,7 @@ export function Look({ shares }: { shares: number }) {
                 />
               </Go>
             ))}
-            {others.map(other => (
-              <Go key={other.ticker} className="hit" href={`/stock/${encodeURIComponent(other.ticker)}`}>
-                <ShareLine name={other.name} sym={`${other.sym}, ${other.exchange}`} hue="slate" price={null} change={null} />
-              </Go>
-            ))}
+            {!found.othersFirst && others}
             {total > MOST && (
               <Go className="lk" href={all}>
                 See all {inr(total, 0)}

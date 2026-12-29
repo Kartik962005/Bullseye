@@ -29,8 +29,9 @@ from app.services.intelligent_screener_service import intelligent_smart_search
 from app.services.market_answer import Said, call_on, facts_about, in_full, market_answer, only_when
 from app.services.rule_chat import ON_ALL, ON_THE_LIST, Asked, NoRule, test_asked, wants_a_test
 from app.services.rule_scan import FIVE_YEARS, prices_for_a_test, scan_rule, shares_in_words, shares_that_fit, worth_watching
-from app.services.share_lookup import against, kind_of, look_up
-from app.services.share_finder import INDICES, find_share, find_shares, index_in, index_name, without_names
+from app.services.share_lookup import against, kind_of, long_day, look_up, today
+from app.services.share_finder import INDICES, find_share, find_shares, index_in, index_name, other_name, without_names
+from app.services.share_moves import asks_how_it_did, shares_did
 from app.services.stock_ai_service import answer_about_share, index_beside
 
 try:  # Persistent precomputed market snapshot (built off-server, read here).
@@ -291,29 +292,14 @@ def _narrate(
         if role in {"user", "assistant"} and content:
             messages.append({"role": role, "content": content[:4000]})
     messages.append({"role": "user", "content": user_prompt})
+    options = {"temperature": 0.35, "max_tokens": 900}
     try:
-        for _ in range(2):
-            result = llm_client.chat(messages, temperature=0.35, max_tokens=900)
-            invented = _not_in(result["text"], f"{data_section} {user_prompt}") if exact else []
-            if not invented:
-                return llm_client.plain_dashes(result["text"]), result["model"]
-            messages += [{"role": "assistant", "content": result["text"]}, {"role": "user", "content": f"These numbers were not given to you: {', '.join(invented)}. Write the answer again with only the numbers you have, in digits."}]
-        print(f"[AskAI] an answer was put in fixed words: the model made up {invented}")
+        result = llm_client.chat_with_facts(messages, f"{data_section} {user_prompt}", **options) if exact else llm_client.chat(messages, **options)
+        if result:
+            return llm_client.plain_dashes(result["text"]), result["model"]
     except Exception as exc:  # noqa: BLE001
         print(f"[AskAI] narration failed: {exc}")
     return fallback, "local"
-
-
-def _not_in(answer: str, facts: str) -> list[str]:
-    """The numbers of an answer that the facts do not hold, not even rounded."""
-    known = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", facts.replace(",", ""))]
-    made_up = [
-        said
-        for said in re.findall(r"\d+(?:\.\d+)?", answer.replace(",", ""))
-        if not any(abs(number - float(said)) <= 0.51 * 10 ** -len(said.partition(".")[2]) for number in known)
-    ]
-    # Spelled out, a number cannot be checked, and nobody reads it with pleasure.
-    return made_up + re.findall(r"\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:-\w+)?\b(?= (?:per ?cent|point|of|trades))", answer.lower())
 
 
 def _reply(answer: str, mode: str, model_used: str = "local", **more: Any) -> dict[str, Any]:
@@ -323,10 +309,11 @@ def _reply(answer: str, mode: str, model_used: str = "local", **more: Any) -> di
 def _company_name(ticker: str | None, known_stocks: list[dict[str, Any]] | None) -> str | None:
     t = (ticker or "").upper()
     bare = t.replace(".NS", "").replace(".BO", "")
-    for stock in known_stocks or []:
-        if str(stock.get("ticker") or "").upper() == t or str(stock.get("symbol") or "").upper() == bare:
-            name = str(stock.get("name") or "").strip()
-            return name or None
+    # The ticker first: HAL.NS is Hindustan Aeronautics, and HAL in New York is Halliburton.
+    for key, wanted in (("ticker", t), ("symbol", bare)):
+        for stock in known_stocks or []:
+            if str(stock.get(key) or "").upper() == wanted:
+                return str(stock.get("name") or "").strip() or None
     return index_name(t)
 
 
@@ -590,7 +577,8 @@ _IT = re.compile(
     r"(?! (?:a |the )?(?:good|bad|right|best) time| (?:possible|true|legal|necessary|normal|better|matter|make sense)\b)",
     re.IGNORECASE,
 )
-_COMPARES = re.compile(r"\b(?:compar(?:e[ds]?|ison)|versus|vs|than|against|better|cheaper|dearer)\b", re.IGNORECASE)
+_COMPARES = re.compile(r"\b(?:compar(?:e[ds]?|ison)|versus|vs|than|against|better|cheaper|dearer|beat(?:en)?|outperform(?:ed)?)\b", re.IGNORECASE)
+_THAN = re.compile(r"\b(?:than|versus|vs|against|beat(?:en)?|outperform(?:ed)?|compar\w+ (?:to|with))\b", re.IGNORECASE)
 _ABOUT_MANY = re.compile(r"\b(?:stocks|companies|banks|sectors?|markets?|nifty|sensex|funds?|strateg(?:y|ies)|rule)\b", re.IGNORECASE)
 _FIRST_OF_THE_LIST = re.compile(
     r"\b(?:top mover|top gainer|top loser|first (?:stock|share|one|company)|best stock|the top (?:one|stock|share|company))\b", re.IGNORECASE
@@ -602,6 +590,15 @@ _ITS_TARGET = re.compile(r"\b(?:the|its|and|your)\b[^.?!]{0,12}\b(?:targets?|sto
 _BESIDE_AN_INDEX = re.compile(
     r"\b(?:beat(?:en|s|ing)?|(?:out|under)perform(?:ed|s|ing)?|than|against|versus|vs|with|to|like|behind|ahead of)\s+(?:the\s+)?(?:nifty(?: ?50)?|sensex|market|index)\b", re.IGNORECASE
 )
+
+
+def _lacks_a_side(question: str, stocks: list[dict[str, Any]] | None) -> bool:
+    """Whether a comparison names one company and means the one before it as well: "Is it cheaper than Infosys?" and
+    "Is Infosys cheaper?", but not "Is Infosys doing better than the Nifty?"."""
+    if not _COMPARES.search(question) or len(find_shares(question, stocks)) != 1:
+        return False
+    than = _THAN.search(question)
+    return not than or bool(find_shares(question[than.end():], stocks))
 
 
 def _last_share(history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]] | None, *, answers_only: bool = False) -> str | None:
@@ -1100,25 +1097,51 @@ _ONLY_ANOTHER_NAME = re.compile(r"(?:(?:and|now|then|so|ok|okay|what|how|about|s
 
 
 def _asked_before(question: str, history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]]) -> str | None:
-    """The price, the purchase or the indicators asked for before "And in Reliance?"."""
+    """The price, the purchase, the indicators or the moves asked for before "And in Reliance?"."""
     if not _ONLY_ANOTHER_NAME.fullmatch(without_names(question, stocks).strip()):
         return None
     for turn in reversed(history or []):
         said = str(turn.get("content") or "")
         if turn.get("role") == "user" and not _ONLY_ANOTHER_NAME.fullmatch(without_names(said, stocks).strip()):
-            return said if kind_of(said) else None
+            return said if kind_of(said) or asks_how_it_did(without_names(said, stocks)) else None
     return None
 
 
-def _of_one_share(question: str, ticker: str, stocks: list[dict[str, Any]]) -> Said | None:
-    """Bullseye's own call on a share, or how the share did next to an index."""
+_WHICH_ONE = re.compile(
+    r"^(?:(?:and|so|then|ok|okay)[\s,]+)*which(?: one| of (?:them|these|those|the (?:two|three))| share| stock| company| bank)? "
+    r"(?:has|have|did|does|is|was|gave|pays|earns|makes|looks|performed|rose|fell|gained|lost|returned)\b",
+    re.IGNORECASE,
+)  # fmt: skip
+
+
+def _to_choose_from(question: str, history: list[dict[str, Any]] | None, stocks: list[dict[str, Any]]) -> list[str]:
+    """The companies that "Which did better this year?" is about: those of the question before it, and where that was
+    "And Infosys?" or "Has it beaten Infosys?" also those of the one it went on from."""
+    shares: list[str] = []
+    if _WHICH_ONE.match(question) and not find_shares(question, stocks):
+        for said in (str(turn.get("content") or "") for turn in reversed(history or []) if turn.get("role") == "user"):
+            if _WHICH_ONE.match(said) and not find_shares(said, stocks):
+                continue
+            shares = list(dict.fromkeys([*find_shares(said, stocks), *shares]))
+            if not (_ONLY_ANOTHER_NAME.fullmatch(without_names(said, stocks).strip()) or (len(shares) == 1 and _COMPARES.search(said))):
+                break
+    return shares if len(shares) > 1 else []
+
+
+def _of_one_share(question: str, ticker: str, stocks: list[dict[str, Any]], before: str | None = None) -> Said | None:
+    """Bullseye's own call on a share, how it did next to an index, or how it did. `before` is the question that
+    "And Infosys?" goes on from."""
     symbol, name, index = ticker.split(".")[0], _company_name(ticker, stocks) or ticker, index_beside(question, ticker)
     if ticker.endswith(".NS"):
         said = call_on(without_names(question, stocks), symbol, name)
         if said:
             return said
     beside = against(question, ticker, name, index, index_name(index)) if index and len(find_shares(question, stocks)) < 2 else None
-    return Said(beside, [f"How has {symbol} done over the last year?", f"Is {symbol} expensive compared with its sector?", f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70"]) if beside else None
+    if beside:
+        return Said(beside, [f"How has {symbol} done over the last year?", f"Is {symbol} expensive compared with its sector?", f"Backtest: buy {symbol} when RSI crosses below 30, sell when it crosses 70"])
+    named = [] if before else find_shares(question, stocks)
+    shares = named if ticker in named else [ticker, *named]  # "How has it done compared with Infosys?"
+    return shares_did(without_names(before or question, stocks), [(share, _company_name(share, stocks) or share) for share in shares[:5]])
 
 
 def _looked_up(prompt: str, ticker: str, name: str | None, history: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -1153,7 +1176,7 @@ def _about_a_share(
         for turn in (history or [])[-4:]
         if turn.get("role") in {"user", "assistant"} and str(turn.get("content") or "").strip()
     ]
-    answer, by_a_model = answer_about_share(prompt, ticker, known_stocks, turns, named, _company_name(ticker, known_stocks))
+    answer, by_a_model = answer_about_share(prompt, ticker, known_stocks, turns, named, _company_name(ticker, known_stocks) or ticker.split(".")[0])
     symbol = ticker.split(".")[0]
     next_ones = {
         "year": f"How has {symbol} done over the last year?",
@@ -1529,7 +1552,8 @@ def _general_chat(
             context_blocks.append(snap_text)
 
     # A question that names a listed company is never off topic.
-    messages = [{"role": "system", "content": GENERAL_SYSTEM_PROMPT if about else f"{GENERAL_SYSTEM_PROMPT}\n- {LLM_RULE}"}]
+    dated = f"{GENERAL_SYSTEM_PROMPT}\n- Today is {long_day(today())}."
+    messages = [{"role": "system", "content": dated if about else f"{dated}\n- {LLM_RULE}"}]
     if context_blocks:
         messages.append(
             {
@@ -1689,6 +1713,9 @@ def _answered(
         when = only_when(prompt)
         if when and _last_share(history, universe):
             prompt = f"How has it done {when}?"
+        those = _to_choose_from(prompt, history, universe)
+        if those:
+            prompt = f"{prompt} ({', '.join(those)})"
     question = prompt
     ticker = find_share(prompt, universe)
     if not ticker:
@@ -1697,12 +1724,12 @@ def _answered(
             ticker = _last_share(history, universe)
         if ticker:
             prompt = f"{prompt} ({ticker})"
-    elif _COMPARES.search(prompt) and len(find_shares(prompt, universe)) == 1:
-        # "How does that compare with Infosys?": the share before is one side of it.
+    elif _lacks_a_side(prompt, universe):
         before = _last_share(history, universe)
         if before and before != ticker:
             prompt, ticker = f"{prompt} ({before})", before
     about = f"{_company_name(ticker, universe) or ticker} ({ticker})" if ticker else None
+    called = other_name(question, ticker, _company_name(ticker, universe)) if about else None
     # If the prompt itself names no stock, fall back to whatever the UI says is
     # currently selected so general questions still get real context.
     if not ticker and context:
@@ -1713,6 +1740,8 @@ def _answered(
     if before:
         prompt = before
     intent = _classify(prompt, ticker)
+    if intent in {"SCREENER", "MOVERS"} and about and len(find_shares(prompt, universe)) == 2 and not _ABOUT_MANY.search(without_names(prompt, universe)):
+        intent = "GENERAL"  # "Which is cheaper, HDFC Bank or ICICI Bank?" is no search among all shares.
     asked = test_asked(question, ticker if about else index_in(question), history, named)
     if asked and asked.watch and asked.ticker:
         index = asked.ticker in INDICES
@@ -1732,7 +1761,7 @@ def _answered(
     result: dict[str, Any] | None = None
     try:
         # About no company: the exchange's hours, how the market did, and Bullseye's own calls and record.
-        said = None if asked else _of_one_share(question, ticker, universe) if about else market_answer(question)
+        said = None if asked else _of_one_share(question, ticker, universe, before) if about else market_answer(question)
         if said:
             result = _reply(said.text, "general", target_stock=ticker if about else None, suggestions=said.suggestions)
         elif asked:
@@ -1758,4 +1787,7 @@ def _answered(
         result = _general_chat(prompt, history, ticker, context, about)
     if ticker == "TMPV.NS" and _TATA_MOTORS.search(prompt):
         result["answer"] = f"{result['answer']}\n\n{_TATA_MOTORS_NOTE}"
+    listed = _company_name(ticker, universe) if called else ""
+    if called and result.get("target_stock") == ticker and not all(name.lower() in result["answer"].lower() for name in (called, listed)):
+        result["answer"] = f"{called} is listed as {listed}. {result['answer']}"
     return _augment_suggestions(result)

@@ -1,11 +1,12 @@
 import type { Market, OtherShare, Share, ShareNumber } from './market';
 import { NUMBER_NAMES } from './market';
+import { companiesIn, goesBy, isName, isSlip } from './names';
 import { inr } from './ui';
 
-// Search over the market table. A name or symbol finds the share; plain words
-// ("banks below book value", "sasta aur accha IT stock") become filters. It runs
-// in the browser as you type. Sentences it cannot read go to the server's smart
-// search on the Stocks page.
+// Search over the market table. A name or symbol finds the share (lib/names.ts), even if
+// one of its words is a sector ("axis bank"); plain words ("banks below book value", "sasta
+// aur accha IT stock") become filters. It runs in the browser as you type. Sentences it
+// cannot read go to the server's smart search on the Stocks page.
 
 type Test = (s: Share) => boolean;
 const is = (sector: string): Test => s => s.sec === sector;
@@ -29,18 +30,18 @@ const WORDS: Array<[RegExp, Test, string]> = [
 ];
 
 const RULES: Array<[RegExp, Test, ShareNumber, 1 | -1, string]> = [
-  [/below book|under book|price to book (below|under) ?1/, s => num(s.pb) && s.pb > 0 && s.pb < 1, 'pb', 1, 'below book value'],
-  [/dividend|yield/, s => num(s.yld) && s.yld >= 2, 'yld', -1, 'paying 2% or more in dividends'],
+  [/(below|under) book( value)?|price to book (below|under) ?1/, s => num(s.pb) && s.pb > 0 && s.pb < 1, 'pb', 1, 'below book value'],
+  [/\b(dividends?|yields?)\b/, s => num(s.yld) && s.yld >= 2, 'yld', -1, 'paying 2% or more in dividends'],
   [/debt.?free|no debt|zero debt/, s => num(s.de) && s.de < 0.05, 'roe', -1, 'with almost no debt'],
   [/low debt/, s => num(s.de) && s.de < 0.3, 'de', 1, 'with low debt'],
   [/oversold/, s => num(s.rsi) && s.rsi < 30, 'rsi', 1, 'oversold (RSI under 30)'],
   [/overbought/, s => num(s.rsi) && s.rsi > 70, 'rsi', -1, 'overbought (RSI over 70)'],
-  [/(52.?week|year) high|near high|new high/, s => num(s.offHigh) && s.offHigh > -3, 'offHigh', -1, 'within 3% of their year high'],
-  [/fell|losers?|falling|gir/, s => num(s.chg) && s.chg < 0, 'chg', 1, 'that fell the most'],
-  [/gainers?|rose|rising/, s => num(s.chg) && s.chg > 0, 'chg', -1, 'that rose the most'],
-  [/best|top|1.?year/, s => num(s.r1y), 'r1y', -1, 'by one-year return'],
-  [/cheap|sast[aei]|(?<!book )value/, s => num(s.pe) && s.pe > 0 && s.pe < 18, 'pe', 1, 'with a P/E under 18'],
-  [/good|quality|ach+a|acch[aei]|profitable/, s => num(s.roe) && s.roe >= 15, 'roe', -1, 'earning 15% or more on equity'],
+  [/\b(near|at|close to)? ?(their|its|the|a)? ?(52.?week|year) high|\b(near|new) high/, s => num(s.offHigh) && s.offHigh > -3, 'offHigh', -1, 'within 3% of their year high'],
+  [/\b(fell|losers?|falling|gir[aei]?|girne)\b/, s => num(s.chg) && s.chg < 0, 'chg', 1, 'that fell the most'],
+  [/\b(gainers?|rose|rising)\b/, s => num(s.chg) && s.chg > 0, 'chg', -1, 'that rose the most'],
+  [/\b(best|top|1.?year)\b/, s => num(s.r1y), 'r1y', -1, 'by one-year return'],
+  [/\b(cheap|sast[aei]|(?<!book )value)\b/, s => num(s.pe) && s.pe > 0 && s.pe < 18, 'pe', 1, 'with a P/E under 18'],
+  [/\b(good|quality|ach+a|acch[aei]|profitable)\b/, s => num(s.roe) && s.roe >= 15, 'roe', -1, 'earning 15% or more on equity'],
 ];
 
 const COMPARE = /(p\/?e|p\/?b|roe|rsi)\s*(?:is |of |ratio )?(below|under|less than|<|above|over|more than|>)\s*(\d+\.?\d*)/g;
@@ -53,8 +54,9 @@ export type Found = {
   columns: ShareNumber[];
   /** A company name, or a rule that filters the whole market. */
   kind: 'name' | 'screen';
-  /** Matches outside the table (US and BSE-only shares). */
+  /** Matches outside the table (US and BSE-only shares), and whether they fit the name better. */
   others: OtherShare[];
+  othersFirst: boolean;
   sort: ShareNumber | null;
   direction: 1 | -1;
   /** Words no rule used; a sentence that has them needs the server to read it. */
@@ -70,7 +72,6 @@ export function find(market: Market, query: string): Found | null {
   const typed = query.trim();
   if (!typed) return null;
   const text = ` ${typed.toLowerCase()} `;
-  const word = text.trim();
   const tests: Test[] = [];
   const said: string[] = [];
   const columns: ShareNumber[] = [];
@@ -87,10 +88,12 @@ export function find(market: Market, query: string): Found | null {
   }
   for (const [pattern, test, key, dir, name] of RULES) {
     if (!pattern.test(text)) continue;
+    rest = rest.replace(new RegExp(pattern.source, 'g'), ' ');
+    // In "top gainers" the first word asks for nothing more.
+    if (key === 'r1y' && said.length && !/year/.test(text)) continue;
     tests.push(test);
     said.push(name);
     columns.push(key);
-    rest = rest.replace(new RegExp(pattern.source, 'g'), ' ');
     if (!sort) [sort, direction] = [key, dir];
   }
   for (const match of text.matchAll(COMPARE)) {
@@ -111,19 +114,20 @@ export function find(market: Market, query: string): Found | null {
   if (columns.includes('yld')) rest = rest.replace(/(above|over|more than)\s*2\s*(%|percent)/, ' ');
   const unread = (rest.match(/[a-z]+|\d+(\.\d+)?/g) ?? []).filter(part => part.length > 1 && !FILLER.has(part));
 
-  const exact = market.by.has(word.toUpperCase());
-  if (exact || !tests.length) {
-    const starts = (s: { sym: string; name: string }) => s.sym.toLowerCase().startsWith(word) || s.name.toLowerCase().startsWith(word);
-    const has = (s: { sym: string; name: string }) => s.sym.toLowerCase().includes(word) || s.name.toLowerCase().includes(word);
-    const rows = market.shares
-      .filter(has)
-      .sort((a, b) => Number(b.sym.toLowerCase() === word) - Number(a.sym.toLowerCase() === word) || Number(starts(b)) - Number(starts(a)) || (b.mcap ?? 0) - (a.mcap ?? 0));
-    const others = market.others.filter(has).sort((a, b) => Number(starts(b)) - Number(starts(a)) || a.name.length - b.name.length);
-    const count = rows.length + others.length;
+  const named = companiesIn(market, typed, tests.length > 0);
+  if (!tests.length || isName(named, typed, unread)) {
+    const count = named.shares.length + named.others.length;
+    const other = goesBy(named);
+    const title = isSlip(named)
+      ? `Nothing is called “${typed}”. The closest:`
+      : other
+        ? `“${named.words.join(' ')}” is ${other}`
+        : `${inr(count, 0)} ${count === 1 ? 'match' : 'matches'} for “${typed}”`;
     return {
-      title: count ? `${inr(count, 0)} ${count === 1 ? 'match' : 'matches'} for “${typed}”` : '',
-      rows,
-      others,
+      title: count ? title : '',
+      rows: named.shares,
+      others: named.others,
+      othersFirst: named.othersFirst,
       columns: ['chg', 'pe', 'mcap'],
       kind: 'name',
       sort: null,
@@ -138,6 +142,7 @@ export function find(market: Market, query: string): Found | null {
     title: `${inr(rows.length, 0)} ${who} ${said.join(', ')}`.trim(),
     rows,
     others: [],
+    othersFirst: false,
     columns: [...new Set<ShareNumber>([...columns, 'pe', 'roe', 'mcap'])].slice(0, 3),
     kind: 'screen',
     sort,

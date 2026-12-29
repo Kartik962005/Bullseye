@@ -11,7 +11,7 @@ from unittest import mock
 import pandas as pd
 from postgrest.exceptions import APIError
 
-from app.services import alert_service, ask_ai_service, data_service, scan_prices
+from app.services import alert_service, ask_ai_service, data_service, listed_companies, scan_prices
 from app.services import stock_snapshot_service as snap
 from app.services.daily_signal_engine import market_calendar
 from scripts import build_snapshot as build
@@ -32,6 +32,12 @@ def rows(newest, older="2026-12-01", share=0.98, **more):
 
 
 REFUSED = {"source": "unavailable", "company": {}, "summary": {}}
+
+
+def on_the_exchange(*new, without=(), **names):
+    """Yahoo's list of the NSE: our hundred shares, less some, and others by code or with a name of their own."""
+    listed = {stock["symbol"]: f"{stock['name']} Limited" for stock in STOCKS} | {code: f"{code} Limited" for code in new} | names
+    return {f"{code}.NS": {"symbol": f"{code}.NS", "longName": name} for code, name in listed.items() if code not in without}
 
 
 def figures(**summary):
@@ -131,10 +137,10 @@ class LastClosedSessionTests(unittest.TestCase):
 
 
 class BuildRun(unittest.TestCase):
-    def run_build(self, now, stored, *, yahoo=(0.98,), built=None, company=lambda stock: figures(), packed_to=date.max, **options):
+    def run_build(self, now, stored, *, yahoo=(0.98,), built=None, company=lambda stock: figures(), packed_to=date.max, exchange=None, **options):
         """One run of the script: `yahoo` is the share of closes it finds at each look,
         `company` what it answers when asked for a company's figures, `packed_to` the last
-        day of the prices for scans."""
+        day of the prices for scans, `exchange` its list of the NSE (None: no answer)."""
         self.db = FakeSupabase(stock_snapshot=stored)
         self.printed = io.StringIO()
         session = market_calendar.last_closed_session(now).isoformat()
@@ -148,6 +154,7 @@ class BuildRun(unittest.TestCase):
              mock.patch.object(build.scan_prices, "pack", self.pack), \
              mock.patch.dict("os.environ", {"SUPABASE_SERVICE_ROLE_KEY": "test"}), \
              mock.patch.object(build, "load_frontend_stock_universe", return_value=STOCKS), \
+             mock.patch.object(listed_companies, "on_yahoo", return_value=exchange or {}), \
              mock.patch.object(build, "_yahoo_share", side_effect=list(yahoo)), \
              mock.patch.object(build, "build_price_records", self.builder), \
              mock.patch.object(build, "_fundamentals_for", self.company), \
@@ -309,6 +316,117 @@ class ReadStoredTests(unittest.TestCase):
             self.assertEqual([row["ticker"] for row in snap.read_stored(before=date(2026, 12, 24))], ["S98.NS", "S99.NS"])
 
 
+class ListedCompaniesTests(BuildRun):
+    NOW = at(28, "16:20")
+
+    def built_for(self, stored=None, **options):
+        self.run_build(self.NOW, rows("2026-12-24") if stored is None else stored, **options)
+        return {stock["ticker"] for stock in self.builder.call_args.args[0]}
+
+    def test_a_company_that_is_new_on_the_exchange_gets_a_row(self):
+        ours = {stock["ticker"] for stock in STOCKS}
+        self.assertEqual(self.built_for(exchange=on_the_exchange("JPL")) - ours, {"JPL.NS"})
+        self.assertIn("1 new: JPL", self.printed.getvalue())
+
+    def test_funds_rights_and_test_codes_are_no_companies(self):
+        exchange = on_the_exchange(GOLDBEES="Nippon India ETF Gold BeES", **{"OLAPP-E1": "Ola Partly Paid Limited", "011NSETEST": None})
+        self.assertEqual(self.built_for(exchange=exchange), {stock["ticker"] for stock in STOCKS})
+
+    def test_the_short_names_of_the_exchange_count_too(self):
+        name = lambda **quote: (listed_companies._company({"symbol": "X.NS", **quote}) or {}).get("name")  # noqa: E731
+        self.assertEqual(name(longName=None, shortName="KARAMTARA ENGINEERING L"), "KARAMTARA ENGINEERING Limited")
+        self.assertEqual(name(longName="Zodiac Energy", shortName="ZODIAC ENERGY LTD"), "Zodiac Energy")
+        self.assertIsNone(name(longName="Motilal Oswal Nifty 50 ETF", shortName="MOTILALAMC - MOM50"))
+
+    def test_a_code_that_is_gone_is_not_asked_for_again(self):
+        self.assertEqual({stock["ticker"] for stock in STOCKS} - self.built_for(exchange=on_the_exchange(without=("S7",))), {"S7.NS"})
+
+    def test_a_broken_list_changes_nothing(self):
+        half = on_the_exchange("JPL", without=[f"S{i}" for i in range(50)])
+        self.assertEqual({stock["ticker"] for stock in STOCKS} - self.built_for(exchange=half), set())
+        self.assertEqual(len(self.built_for(exchange=None)), 100)
+        with mock.patch.object(listed_companies.yf, "screen", side_effect=[{"quotes": [{"symbol": "A.NS"}], "total": 2}, TimeoutError("no answer")]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(listed_companies.on_yahoo(), {})
+
+    def test_the_whole_list_is_read_page_by_page(self):
+        pages = [{"quotes": [{"symbol": f"{page}{i}.NS"} for i in range(250)], "total": 2100} for page in "ABCDEFGHI"]
+        pages[-1]["quotes"] = pages[-1]["quotes"][:100]
+        with mock.patch.object(listed_companies.yf, "screen", side_effect=pages) as screen:
+            self.assertEqual(len(listed_companies.on_yahoo()), 2100)
+        self.assertEqual([call.kwargs["offset"] for call in screen.call_args_list], list(range(0, 2100, 250)))
+
+    def test_companies_of_earlier_nights_stay(self):
+        # JPL came with an earlier run; OLD has a new code in stocks.ts; LEFT has had no price for weeks.
+        row = rows("2026-12-24")[0]
+        table = [{**row, "ticker": f"{code}.NS", "symbol": code, "name": f"{code} Limited", "latest_date": day}
+                 for code, day in (("JPL", "2026-12-24"), ("OLD", "2026-12-24"), ("LEFT", "2026-12-01"))]
+        companies = listed_companies.known([*STOCKS[:2], {**STOCKS[2], "was": "OLD"}], {r["ticker"]: r for r in table}, date(2026, 12, 28))
+        self.assertEqual([stock["symbol"] for stock in companies], ["S0", "S1", "S2", "JPL"])
+
+    def test_newcomers_without_prices_are_no_reason_to_fail(self):
+        result = self.run_build(self.NOW, rows("2026-12-24"), exchange=on_the_exchange(*(f"N{i}" for i in range(50))))
+        self.assertEqual(result["written"], 100)
+
+    def test_a_young_company_has_no_figures_of_a_year(self):
+        days = pd.bdate_range(end="2026-12-28", periods=30, name="Date")
+        closes = [100.0 + i % 5 + i for i in range(30)]
+        bars = pd.DataFrame({"Open": closes, "High": closes, "Low": closes, "Close": closes, "Volume": 1000}, index=days)
+        with mock.patch.object(build, "_download_ohlcv", return_value=pd.concat({"S0.NS": bars, "S1.NS": bars.tail(1)}, axis=1)), \
+             mock.patch.object(build, "_completed_bars", side_effect=lambda frame: frame), contextlib.redirect_stdout(io.StringIO()):
+            metrics = build._technical_rows_for_batch(STOCKS[:2], "18mo")
+        self.assertEqual(set(metrics), {"S0.NS"})  # one day of prices has no change yet
+        row = build._price_record(STOCKS[0], metrics["S0.NS"], {})
+        self.assertEqual({name for name in ("ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "sma20", "sma50", "sma200", "rsi14") if row[name] is not None},
+                         {"ret_1w", "ret_1m", "sma20", "rsi14"})
+
+
+class TradingNowTests(unittest.TestCase):
+    ROWS = [{"ticker": f"{code}.NS", "symbol": code, "price": 10.0, "change_pct": 5.0, "vol_ratio": 2.0, "ret_1y": 20.0, "latest_date": day}
+            for code, day in (("A", "2026-12-28"), ("B", "2026-12-28"), ("LATE", "2026-12-24"), ("GONE", "2026-12-01"), ("OLD", "2026-12-24"))]
+
+    def now(self, rows, renamed):
+        with mock.patch.object(snap, "_new_codes", return_value=renamed):
+            return {row["symbol"]: row for row in snap._trading_now(rows)}
+
+    def test_only_shares_that_still_trade(self):
+        found = self.now(self.ROWS, {"OLD": "A.NS"})
+        self.assertEqual(list(found), ["A", "B", "LATE"])
+        # LATE did not trade on the 28th: its rise is not one of that day, its year still is.
+        self.assertEqual([found["LATE"][name] for name in ("price", "change_pct", "vol_ratio", "ret_1y")], [10.0, None, None, 20.0])
+        self.assertEqual(found["A"]["change_pct"], 5.0)
+
+    def test_an_old_code_stays_until_the_new_one_has_prices(self):
+        self.assertIn("OLD", self.now(self.ROWS, {"OLD": "NEW.NS"}))
+
+    def test_an_empty_table(self):
+        self.assertEqual(snap._trading_now([]), [])
+
+    def test_the_list_knows_the_codes_companies_had(self):
+        self.assertEqual(snap._new_codes()["ICICIPRULI"], "ICICILIFE.NS")
+
+
+class CatalogTests(unittest.TestCase):
+    def catalog(self, table):
+        with mock.patch.object(snap, "get_snapshot_rows", return_value=table), mock.patch.object(snap, "_catalog_cache", []), mock.patch.object(snap, "_catalog_until", 0.0):
+            return {stock["ticker"]: stock for stock in snap.catalog_stocks()}
+
+    def test_the_companies_of_the_nightly_run_are_known(self):
+        found = self.catalog([
+            {"ticker": "SUNPHARMA.NS", "symbol": "SUNPHARMA", "name": "Sun Pharmaceutical Industries Limited"},
+            {"ticker": "JPL.NS", "symbol": "JPL", "name": "Jio Platforms Limited"},
+            {"ticker": "ICICIPRULI.NS", "symbol": "ICICIPRULI", "name": "ICICI Life Insurance Limited"},
+        ])
+        self.assertEqual((found["JPL.NS"]["name"], found["JPL.NS"]["recent"]), ("Jio Platforms", True))
+        self.assertEqual((found["SUNPHARMA.NS"]["name"], found["SUNPHARMA.NS"]["full_name"]), ("Sun Pharma", "Sun Pharmaceutical Industries Limited"))
+        self.assertIn("ICICILIFE.NS", found)
+        self.assertNotIn("ICICIPRULI.NS", found)
+
+    def test_names_in_capitals_are_calmed_down(self):
+        for registered, name in (("SYMBIOTEC PHARMALAB LTD", "Symbiotec Pharmalab"), ("SS RETAIL LIMITED", "SS Retail"), ("Jio Platforms Limited", "Jio Platforms"), ("ETERNAL LIMITED", "Eternal"), ("ITC Ltd", "ITC"), ("CRISIL", "CRISIL")):
+            self.assertEqual(snap.everyday_name(registered), name)
+
+
 class CompanyFiguresTests(BuildRun):
     """24 Dec 2026: Yahoo refused 550 of 2,144 shares, and their P/E, sector and market value were emptied."""
 
@@ -344,17 +462,20 @@ class CompanyFiguresTests(BuildRun):
     def test_many_empty_shares_are_a_reason_to_run(self):
         # The table is built, but a quarter of it has no figures: only those are asked for.
         table = [{**row, "market_cap": None, "updated_at": "2026-12-24T18:07:16+00:00"} if i < 60 else row for i, row in enumerate(rows("2026-12-24"))]
-        result = self.run_build(at(25, "22:30"), table)
+        with mock.patch.object(build, "MANY_WITHOUT_FIGURES", 50):
+            result = self.run_build(at(25, "22:30"), table)
         self.assertEqual((result["written"], result["company_figures"], self.company.call_count), (0, 60, 60))
         self.builder.assert_not_called()
         # The stamp of the prices must not move: it is read as proof of the newest session.
         self.assertEqual({row.get("updated_at") for row in self.table()[:60]}, {"2026-12-24T18:07:16+00:00"})
 
     def test_shares_without_figures_come_first(self):
+        # ... and among them the companies that are new on the exchange.
         table = [{**row, "market_cap": None} if i % 10 == 0 else row for i, row in enumerate(rows("2026-12-24"))]
-        self.run_build(self.NOW, table, fundamental_workers=1)
-        first = [call.args[0]["ticker"] for call in self.company.call_args_list[:10]]
-        self.assertEqual(set(first), {f"S{i}.NS" for i in range(0, 100, 10)})
+        prices = [{key: row[key] for key in ("ticker", "symbol", "name", "price", "latest_date")} for row in rows("2026-12-28")]
+        self.run_build(self.NOW, table, fundamental_workers=1, exchange=on_the_exchange("NEW"), built=[*prices, {**prices[0], "ticker": "NEW.NS", "symbol": "NEW"}])
+        first = [call.args[0]["ticker"] for call in self.company.call_args_list[:11]]
+        self.assertEqual(set(first), {"NEW.NS", *(f"S{i}.NS" for i in range(0, 100, 10))})
 
     def test_it_stops_when_the_time_is_up(self):
         clock = iter(range(0, 10**6, 1200))  # every look at the clock is twenty minutes later

@@ -47,13 +47,6 @@ def long_day(day: Any) -> str:
     return str(day) if pd.isna(when) else f"{when.day} {when:%B %Y}"
 
 
-# How far back a question about a move looks: the sessions, the column of the nightly table, and the words.
-SPANS = {
-    "day": (1, "change_pct", ""), "week": (5, "ret_1w", "over the past week"), "month": (21, "ret_1m", "over the past month"),
-    "quarter": (63, "ret_3m", "over the past three months"), "half": (126, "ret_6m", "over the past six months"), "year": (252, "ret_1y", "over the past year"),
-}  # fmt: skip
-
-
 def spans_meant(question: str) -> tuple[str, str, str]:
     text = question.lower()
     if re.search(r"\byears?\b|\byearly\b|\bannual|\b(?:12|twelve) months\b|\bytd\b", text):
@@ -119,7 +112,7 @@ def rsi_reading(rsi: float | None) -> str:
 # ── Which day a question means ───────────────────────────────────────────────
 _MONTHS = {name: i + 1 for i, name in enumerate(("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"))}
 _MONTHS |= {name[:3]: month for name, month in _MONTHS.items()} | {"sept": 9}
-_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _COUNTS = {
     "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
     "ten": 10, "fifteen": 15, "twenty": 20,
@@ -127,14 +120,15 @@ _COUNTS = {
 _COUNT = rf"(?:\d{{1,4}}|{'|'.join(_COUNTS)})"
 _UNIT = r"(?P<unit>day|session|week|month|year|yr|decade)s?"
 _DAYS = (
-    re.compile(rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month>{_MONTH})\b,?(?:\s+(?P<year>\d{{4}}))?"),
-    re.compile(rf"\b(?P<month>{_MONTH})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\b,?(?:\s+(?P<year>\d{{4}}))?"),
+    re.compile(rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<month>{MONTH})\b,?(?:\s+(?P<year>\d{{4}}))?"),
+    re.compile(rf"\b(?P<month>{MONTH})\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\b,?(?:\s+(?P<year>\d{{4}}))?"),
     re.compile(r"\b(?P<year>\d{4})-(?P<month>\d{1,2})-(?P<day>\d{1,2})\b"),
     re.compile(r"\b(?P<day>\d{1,2})[/-](?P<month>\d{1,2})(?:[/-](?P<year>\d{4}|\d{2}))?\b"),
 )
 _AGO = re.compile(rf"\b(?P<half>half )?(?:(?P<count>{_COUNT})\s+)?{_UNIT}\s+(?:ago|back|earlier)\b")
 _THE_LAST = re.compile(rf"\b(?:last|past|previous)\s+(?:(?P<count>{_COUNT})\s+)?{_UNIT}\b")
-_IN_A_MONTH = re.compile(rf"\b(?P<month>{_MONTH})\s*,?\s*(?:of\s+)?(?P<year>(?:19|20)\d\d)\b")
+_IN_A_MONTH = re.compile(rf"\b(?P<month>{MONTH})\s*,?\s*(?:of\s+)?(?P<year>(?:19|20)\d\d)\b")
+_THE_LATEST = re.compile(rf"\b(?:since|from|in|during|after|of|last)\s+(?:(?:the\s+)?(?:start|beginning|end)\s+of\s+|early\s+|late\s+)?(?P<month>{MONTH})\b(?!\s*,?\s*\d)")
 _IN_A_YEAR = re.compile(r"\b(?P<how>since|in|from|during|early|start of|beginning of|end of|for|of)\s+(?:the\s+)?(?:year\s+)?(?P<year>(?:19|20)\d\d)\b")
 
 
@@ -179,9 +173,10 @@ def when_meant(question: str) -> When | None:
         back = pd.DateOffset(months=6) if half and unit == "year" else pd.DateOffset(**{f"{unit}s": min(count, 60 if unit == "year" else 9999)})
         day = (pd.Timestamp(now) - back).date()
         return When(day, day)
-    month = _IN_A_MONTH.search(text)
+    month = _IN_A_MONTH.search(text) or _THE_LATEST.search(text)
     if month:
-        first = pd.Timestamp(int(month["year"]), _MONTHS[month["month"]], 1)
+        number, year = _MONTHS[month["month"]], month.groupdict().get("year")
+        first = pd.Timestamp(int(year) if year else now.year - (number > now.month), number, 1)
         return When(first.date(), (first + pd.offsets.MonthEnd(0)).date())
     year = _IN_A_YEAR.search(text)
     if year:
@@ -193,6 +188,11 @@ def when_meant(question: str) -> When | None:
         day = now - timedelta(days=back)
         return When(day, day)
     return None
+
+
+def counts_back(question: str) -> bool:
+    """Whether it says how long ago: "over the last 3 months", and not "on 3 March"."""
+    return bool(_AGO.search(question.lower()) or _THE_LAST.search(question.lower()))
 
 
 # ── What kind of lookup a question is ────────────────────────────────────────
@@ -268,7 +268,7 @@ def kind_of(question: str) -> str | None:
 _TODAYS_SCALE = " Prices from before a split or a bonus are on today's scale."
 
 
-def _on_todays_scale(ticker: str) -> str:
+def on_todays_scale(ticker: str) -> str:
     return "" if ticker.startswith("^") else _TODAYS_SCALE
 
 
@@ -303,7 +303,7 @@ def _name(ticker: str) -> str:
     return ticker.upper().removesuffix(".NS").removesuffix(".BO")
 
 
-def _sessions(prices: pd.DataFrame) -> pd.DataFrame:
+def sessions_of(prices: pd.DataFrame) -> pd.DataFrame:
     """On some holidays Yahoo repeats the last close as a day of its own, without a single trade."""
     return prices[(prices["high"] > prices["low"]) | (prices["volume"].fillna(0) > 0)]
 
@@ -331,7 +331,7 @@ def _session_for(ticker: str, name: str, asked: date, sessions: pd.DataFrame) ->
 
 
 def price_of(ticker: str, when: When, prices: pd.DataFrame, name: str | None = None) -> str:
-    sessions, name = _sessions(prices), name or _name(ticker)
+    sessions, name = sessions_of(prices), name or _name(ticker)
     if when.whole:
         within = sessions[(sessions["day"] >= when.first.isoformat()) & (sessions["day"] <= when.last.isoformat())]
         if not within.empty:
@@ -343,7 +343,7 @@ def price_of(ticker: str, when: When, prices: pd.DataFrame, name: str | None = N
             ends = "is" if when.last > today() else "ended"
             return (
                 f"In {when.whole} {name} {moved}{' so far' if ends == 'is' else ''}. It traded between {money(within['low'].min(), ticker)} and "
-                f"{money(within['high'].max(), ticker)}, and {ends} at {money(end['close'], ticker)} on {long_day(end['day'])}.{_on_todays_scale(ticker)}"
+                f"{money(within['high'].max(), ticker)}, and {ends} at {money(end['close'], ticker)} on {long_day(end['day'])}.{on_todays_scale(ticker)}"
             )
     row, why = _session_for(ticker, name, when.first, sessions)
     day = long_day(row["day"])
@@ -357,7 +357,7 @@ def price_of(ticker: str, when: When, prices: pd.DataFrame, name: str | None = N
         lead = f"{why} On the session before it, {day}, {name}"
     return (
         f"{lead} opened at {money(row['open'], ticker)}, traded between {money(row['low'], ticker)} and "
-        f"{money(row['high'], ticker)}, and closed at {money(row['close'], ticker)}.{_on_todays_scale(ticker)}"
+        f"{money(row['high'], ticker)}, and closed at {money(row['close'], ticker)}.{on_todays_scale(ticker)}"
     )
 
 
@@ -369,7 +369,7 @@ def against(question: str, ticker: str, name: str, index: str, called: str) -> s
     """How a share did next to an index over the same days: over the time asked about, else over one year and over five."""
     if not _THAN_THE_INDEX.search(question) or _NOT_ITS_PRICE.search(question):
         return None
-    mine, other = (_sessions(prepared(get_rescaled_history(code, days=1825))) for code in (ticker, index))
+    mine, other = (sessions_of(prepared(get_rescaled_history(code, days=1825))) for code in (ticker, index))
     latest = min(mine["day"].iloc[-1], other["day"].iloc[-1])
 
     def moved(first: str, last: str) -> tuple[float, float] | None:
@@ -410,7 +410,7 @@ def against(question: str, ticker: str, name: str, index: str, called: str) -> s
 
 
 def worth_now(ticker: str, bought: Purchase, prices: pd.DataFrame, name: str | None = None) -> str:
-    sessions, name = _sessions(prices), name or _name(ticker)
+    sessions, name = sessions_of(prices), name or _name(ticker)
     last, why, day, rupees = sessions.iloc[-1], "", "", ".NS" if ticker.startswith("^") else ticker
     price = bought.paid
     if bought.when:
@@ -437,9 +437,9 @@ def worth_now(ticker: str, bought: Purchase, prices: pd.DataFrame, name: str | N
     else:
         return (
             f"{why}{at_the_start(name)} closed at {money(price, ticker)}{day} and at {money(now, ticker)} on {long_day(last['day'])}. "
-            f"That is {'a rise' if up else 'a fall'} of {abs(now / price - 1) * 100:.1f}%, before any dividends.{_on_todays_scale(ticker)}"
+            f"That is {'a rise' if up else 'a fall'} of {abs(now / price - 1) * 100:.1f}%, before any dividends.{on_todays_scale(ticker)}"
         )
-    scale = " That holds if there was no split or bonus since you bought." if bought.paid else _on_todays_scale(ticker)
+    scale = " That holds if there was no split or bonus since you bought." if bought.paid else on_todays_scale(ticker)
     return (
         f"{why}{said} That is a {'profit' if up else 'loss'} of {money(abs(change), rupees, 0 if abs(change) >= 1000 else 2)} "
         f"({(now / price - 1) * 100:+.1f}%), before brokerage, taxes and any dividends received.{scale}"

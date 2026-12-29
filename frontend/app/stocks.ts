@@ -1,5 +1,6 @@
-// frontend/app/stocks.ts
-// NSE BATCH 1 (125 Stocks)
+// The shares with a name people say ("Sun Pharma"), and those outside the NSE. It holds the NSE's list of
+// May 2026; companies listed since then are added to the table each night (backend/app/services/listed_companies.py).
+// When a company gets a new code, change its entry here and keep the old code as `was`: old links then lead to it.
 
 const RAW_STOCKS = [
   // Financials & Banks
@@ -70,7 +71,6 @@ const RAW_STOCKS = [
   { name: 'Colgate Palmolive', symbol: 'COLPAL', exchange: 'NSE', ticker: 'COLPAL.NS', currency: '₹' },
   { name: 'Varun Beverages', symbol: 'VBL', exchange: 'NSE', ticker: 'VBL.NS', currency: '₹' },
   { name: 'United Breweries', symbol: 'UBL', exchange: 'NSE', ticker: 'UBL.NS', currency: '₹' },
-  { name: 'United Spirits', symbol: 'MCDOWELL-N', exchange: 'NSE', ticker: 'MCDOWELL-N.NS', currency: '₹' },
   { name: 'Balrampur Chini', symbol: 'BALRAMCHIN', exchange: 'NSE', ticker: 'BALRAMCHIN.NS', currency: '₹' },
   { name: 'Radico Khaitan', symbol: 'RADICO', exchange: 'NSE', ticker: 'RADICO.NS', currency: '₹' },
   { name: 'Emami', symbol: 'EMAMILTD', exchange: 'NSE', ticker: 'EMAMILTD.NS', currency: '₹' },
@@ -122,7 +122,6 @@ const RAW_STOCKS = [
   { name: 'SAIL', symbol: 'SAIL', exchange: 'NSE', ticker: 'SAIL.NS', currency: '₹' },
   { name: 'Jindal Steel', symbol: 'JINDALSTEL', exchange: 'NSE', ticker: 'JINDALSTEL.NS', currency: '₹' },
   { name: 'NALCO', symbol: 'NATIONALUM', exchange: 'NSE', ticker: 'NATIONALUM.NS', currency: '₹' },
-  { name: 'Hindustan Zinc', symbol: 'HZL', exchange: 'NSE', ticker: 'HZL.NS', currency: '₹' },
   { name: 'APL Apollo Tubes', symbol: 'APLAPOLLO', exchange: 'NSE', ticker: 'APLAPOLLO.NS', currency: '₹' },
 
   // Infrastructure, Cement & Chemicals
@@ -145,7 +144,7 @@ const RAW_STOCKS = [
   { name: 'Linde India', symbol: 'LINDEINDIA', exchange: 'NSE', ticker: 'LINDEINDIA.NS', currency: '₹' },
   { name: 'UPL', symbol: 'UPL', exchange: 'NSE', ticker: 'UPL.NS', currency: '₹' },
   { name: 'Pidilite Industries', symbol: 'PIDILITIND', exchange: 'NSE', ticker: 'PIDILITIND.NS', currency: '₹' },
-  { name: 'Gujarat Gas', symbol: 'GUJGASLTD', exchange: 'NSE', ticker: 'GUJGASLTD.NS', currency: '₹' },
+  { name: 'Gujarat Energy', symbol: 'GUJENERGY', exchange: 'NSE', ticker: 'GUJENERGY.NS', currency: '₹', was: 'GUJGASLTD' },
 
   // Adani Group & Retail / New Tech
   { name: 'Adani Enterprises', symbol: 'ADANIENT', exchange: 'NSE', ticker: 'ADANIENT.NS', currency: '₹' },
@@ -192,7 +191,6 @@ const RAW_STOCKS = [
   { name: 'Nippon Life India', symbol: 'NAM-INDIA', exchange: 'NSE', ticker: 'NAM-INDIA.NS', currency: '₹' },
   { name: 'UTI AMC', symbol: 'UTIAMC', exchange: 'NSE', ticker: 'UTIAMC.NS', currency: '₹' },
   { name: 'Aditya Birla Capital', symbol: 'ABCAPITAL', exchange: 'NSE', ticker: 'ABCAPITAL.NS', currency: '₹' },
-  { name: 'ICICI Securities', symbol: 'ISEC', exchange: 'NSE', ticker: 'ISEC.NS', currency: '₹' },
 
   // Insurance & Housing Finance
   { name: 'ICICI Lombard', symbol: 'ICICIGI', exchange: 'NSE', ticker: 'ICICIGI.NS', currency: '₹' },
@@ -253,7 +251,6 @@ const RAW_STOCKS = [
   { name: 'Vardhman Textiles', symbol: 'VTL', exchange: 'NSE', ticker: 'VTL.NS', currency: '₹' },
   { name: 'Raymond', symbol: 'RAYMOND', exchange: 'NSE', ticker: 'RAYMOND.NS', currency: '₹' },
   { name: 'Arvind', symbol: 'ARVIND', exchange: 'NSE', ticker: 'ARVIND.NS', currency: '₹' },
-  { name: 'Shoppers Stop', symbol: 'SHOPPERS', exchange: 'NSE', ticker: 'SHOPPERS.NS', currency: '₹' },
   { name: 'Nykaa', symbol: 'NYKAA', exchange: 'NSE', ticker: 'NYKAA.NS', currency: '₹' },
   { name: 'Bikaji Foods', symbol: 'BIKAJI', exchange: 'NSE', ticker: 'BIKAJI.NS', currency: '₹' },
 
@@ -273,7 +270,6 @@ const RAW_STOCKS = [
   { name: 'Alkem Laboratories', symbol: 'ALKEM', exchange: 'NSE', ticker: 'ALKEM.NS', currency: '₹' },
   { name: 'Ajanta Pharma', symbol: 'AJANTPHARM', exchange: 'NSE', ticker: 'AJANTPHARM.NS', currency: '₹' },
   { name: 'IPCA Labs', symbol: 'IPCALAB', exchange: 'NSE', ticker: 'IPCALAB.NS', currency: '₹' },
-  { name: 'JB Chemicals', symbol: 'JBCHEPHARM', exchange: 'NSE', ticker: 'JBCHEPHARM.NS', currency: '₹' },
   { name: 'Natco Pharma', symbol: 'NATCOPHARM', exchange: 'NSE', ticker: 'NATCOPHARM.NS', currency: '₹' },
   { name: 'Sanofi India', symbol: 'SANOFI', exchange: 'NSE', ticker: 'SANOFI.NS', currency: '₹' },
   { name: 'Pfizer India', symbol: 'PFIZER', exchange: 'NSE', ticker: 'PFIZER.NS', currency: '₹' },
@@ -328,7 +324,7 @@ const RAW_STOCKS = [
   { name: 'ABB India', symbol: 'ABB', exchange: 'NSE', ticker: 'ABB.NS', currency: '₹' },
   { name: 'Abbott India', symbol: 'ABBOTINDIA', exchange: 'NSE', ticker: 'ABBOTINDIA.NS', currency: '₹' },
   { name: 'Aditya Birla Capital', symbol: 'ABCAPITAL', exchange: 'NSE', ticker: 'ABCAPITAL.NS', currency: '₹' },
-  { name: 'A B Cotspin India', symbol: 'ABCOTS', exchange: 'NSE', ticker: 'ABCOTS.NS', currency: '₹' },
+  { name: 'ABC Industries India', symbol: 'ABCIND', exchange: 'NSE', ticker: 'ABCIND.NS', currency: '₹', was: 'ABCOTS' },
   { name: 'Allied Blenders and Distillers', symbol: 'ABDL', exchange: 'NSE', ticker: 'ABDL.NS', currency: '₹' },
   { name: 'Aditya Birla Fashion and Retail', symbol: 'ABFRL', exchange: 'NSE', ticker: 'ABFRL.NS', currency: '₹' },
   { name: 'A B Infrabuild', symbol: 'ABINFRA', exchange: 'NSE', ticker: 'ABINFRA.NS', currency: '₹' },
@@ -422,7 +418,7 @@ const RAW_STOCKS = [
   { name: 'Ambika Cotton Mills', symbol: 'AMBIKCO', exchange: 'NSE', ticker: 'AMBIKCO.NS', currency: '₹' },
   { name: 'Ambuja Cements', symbol: 'AMBUJACEM', exchange: 'NSE', ticker: 'AMBUJACEM.NS', currency: '₹' },
   { name: 'AMD Industries', symbol: 'AMDIND', exchange: 'NSE', ticker: 'AMDIND.NS', currency: '₹' },
-  { name: 'Amir Chand Jagdish Kumar (Exports)', symbol: 'AMIRCHAND', exchange: 'NSE', ticker: 'AMIRCHAND.NS', currency: '₹' },
+  { name: 'Amir Chand Jagdish Kumar (Exports)', symbol: 'AEROPLANE', exchange: 'NSE', ticker: 'AEROPLANE.NS', currency: '₹', was: 'AMIRCHAND' },
   { name: 'Amj Land Holdings', symbol: 'AMJLAND', exchange: 'NSE', ticker: 'AMJLAND.NS', currency: '₹' },
   { name: 'Amines & Plasticizers', symbol: 'AMNPLST', exchange: 'NSE', ticker: 'AMNPLST.NS', currency: '₹' },
   { name: 'Amrutanjan Health Care', symbol: 'AMRUTANJAN', exchange: 'NSE', ticker: 'AMRUTANJAN.NS', currency: '₹' },
@@ -479,7 +475,7 @@ const RAW_STOCKS = [
   { name: 'Associated Alcohols & Breweries', symbol: 'ASALCBR', exchange: 'NSE', ticker: 'ASALCBR.NS', currency: '₹' },
   { name: 'Ashapura Minechem', symbol: 'ASHAPURMIN', exchange: 'NSE', ticker: 'ASHAPURMIN.NS', currency: '₹' },
   { name: 'Ashiana Housing', symbol: 'ASHIANA', exchange: 'NSE', ticker: 'ASHIANA.NS', currency: '₹' },
-  { name: 'Ashika Credit Capital', symbol: 'ASHIKA', exchange: 'NSE', ticker: 'ASHIKA.NS', currency: '₹' },
+  { name: 'Ashika Global Securities', symbol: 'ASHIKAG', exchange: 'NSE', ticker: 'ASHIKAG.NS', currency: '₹', was: 'ASHIKA' },
   { name: 'Ashima', symbol: 'ASHIMASYN', exchange: 'NSE', ticker: 'ASHIMASYN.NS', currency: '₹' },
   { name: 'Ashoka Buildcon', symbol: 'ASHOKA', exchange: 'NSE', ticker: 'ASHOKA.NS', currency: '₹' },
   { name: 'Ashoka Metcast', symbol: 'ASHOKAMET', exchange: 'NSE', ticker: 'ASHOKAMET.NS', currency: '₹' },
@@ -825,7 +821,6 @@ const RAW_STOCKS = [
   { name: 'Donear Industries', symbol: 'DONEAR', exchange: 'NSE', ticker: 'DONEAR.NS', currency: '₹' },
   { name: 'D. P. Abhushan', symbol: 'DPABHUSHAN', exchange: 'NSE', ticker: 'DPABHUSHAN.NS', currency: '₹' },
   { name: 'D P Wires', symbol: 'DPWIRES', exchange: 'NSE', ticker: 'DPWIRES.NS', currency: '₹' },
-  { name: 'Dr Agarwals Eye Hospital', symbol: 'DRAGARWQ', exchange: 'NSE', ticker: 'DRAGARWQ.NS', currency: '₹' },
   { name: 'DRC Systems India', symbol: 'DRCSYSTEMS', exchange: 'NSE', ticker: 'DRCSYSTEMS.NS', currency: '₹' },
   { name: 'Dreamfolks Services', symbol: 'DREAMFOLKS', exchange: 'NSE', ticker: 'DREAMFOLKS.NS', currency: '₹' },
   { name: 'Dredging Corporation of India', symbol: 'DREDGECORP', exchange: 'NSE', ticker: 'DREDGECORP.NS', currency: '₹' },
@@ -1052,7 +1047,6 @@ const RAW_STOCKS = [
   { name: 'Gufic Biosciences', symbol: 'GUFICBIO', exchange: 'NSE', ticker: 'GUFICBIO.NS', currency: '₹' },
   { name: 'Gujarat Alkalies and Chemicals', symbol: 'GUJALKALI', exchange: 'NSE', ticker: 'GUJALKALI.NS', currency: '₹' },
   { name: 'Gujarat Apollo Industries', symbol: 'GUJAPOLLO', exchange: 'NSE', ticker: 'GUJAPOLLO.NS', currency: '₹' },
-  { name: 'Gujarat Gas', symbol: 'GUJGASLTD', exchange: 'NSE', ticker: 'GUJGASLTD.NS', currency: '₹' },
   { name: 'Gujarat Raffia Industries', symbol: 'GUJRAFFIA', exchange: 'NSE', ticker: 'GUJRAFFIA.NS', currency: '₹' },
   { name: 'Gujarat Themis Biosyn', symbol: 'GUJTHEM', exchange: 'NSE', ticker: 'GUJTHEM.NS', currency: '₹' },
   { name: 'Gulf Oil Lubricants India', symbol: 'GULFOILLUB', exchange: 'NSE', ticker: 'GULFOILLUB.NS', currency: '₹' },
@@ -1089,7 +1083,7 @@ const RAW_STOCKS = [
   { name: 'Heads UP Ventures', symbol: 'HEADSUP', exchange: 'NSE', ticker: 'HEADSUP.NS', currency: '₹' },
   { name: 'Health X Platform', symbol: 'HEALTHX', exchange: 'NSE', ticker: 'HEALTHX.NS', currency: '₹' },
   { name: 'HEC Infra Projects', symbol: 'HECPROJECT', exchange: 'NSE', ticker: 'HECPROJECT.NS', currency: '₹' },
-  { name: 'HEG', symbol: 'HEG', exchange: 'NSE', ticker: 'HEG.NS', currency: '₹' },
+  { name: 'HEG Advanced Materials', symbol: 'HEGAM', exchange: 'NSE', ticker: 'HEGAM.NS', currency: '₹', was: 'HEG' },
   { name: 'HeidelbergCement India', symbol: 'HEIDELBERG', exchange: 'NSE', ticker: 'HEIDELBERG.NS', currency: '₹' },
   { name: 'Hemisphere Properties India', symbol: 'HEMIPROP', exchange: 'NSE', ticker: 'HEMIPROP.NS', currency: '₹' },
   { name: 'Heranba Industries', symbol: 'HERANBA', exchange: 'NSE', ticker: 'HERANBA.NS', currency: '₹' },
@@ -1140,7 +1134,7 @@ const RAW_STOCKS = [
   { name: 'ICICI Prudential Asset Management Company', symbol: 'ICICIAMC', exchange: 'NSE', ticker: 'ICICIAMC.NS', currency: '₹' },
   { name: 'ICICI Bank', symbol: 'ICICIBANK', exchange: 'NSE', ticker: 'ICICIBANK.NS', currency: '₹' },
   { name: 'ICICI Lombard General Insurance Company', symbol: 'ICICIGI', exchange: 'NSE', ticker: 'ICICIGI.NS', currency: '₹' },
-  { name: 'ICICI Prudential Life Insurance Company', symbol: 'ICICIPRULI', exchange: 'NSE', ticker: 'ICICIPRULI.NS', currency: '₹' },
+  { name: 'ICICI Life Insurance', symbol: 'ICICILIFE', exchange: 'NSE', ticker: 'ICICILIFE.NS', currency: '₹', was: 'ICICIPRULI' },
   { name: 'Indo Count Industries', symbol: 'ICIL', exchange: 'NSE', ticker: 'ICIL.NS', currency: '₹' },
   { name: 'ICRA', symbol: 'ICRA', exchange: 'NSE', ticker: 'ICRA.NS', currency: '₹' },
   { name: 'IDBI Bank', symbol: 'IDBI', exchange: 'NSE', ticker: 'IDBI.NS', currency: '₹' },
@@ -1251,7 +1245,6 @@ const RAW_STOCKS = [
   { name: 'Jaykay Enterprises', symbol: 'JAYKAY', exchange: 'NSE', ticker: 'JAYKAY.NS', currency: '₹' },
   { name: 'Jayaswal Neco Industries', symbol: 'JAYNECOIND', exchange: 'NSE', ticker: 'JAYNECOIND.NS', currency: '₹' },
   { name: 'Jayshree Tea & Industries', symbol: 'JAYSREETEA', exchange: 'NSE', ticker: 'JAYSREETEA.NS', currency: '₹' },
-  { name: 'JB Chemicals & Pharmaceuticals', symbol: 'JBCHEPHARM', exchange: 'NSE', ticker: 'JBCHEPHARM.NS', currency: '₹' },
   { name: 'JBM Auto', symbol: 'JBMA', exchange: 'NSE', ticker: 'JBMA.NS', currency: '₹' },
   { name: 'Jet Freight Logistics', symbol: 'JETFREIGHT', exchange: 'NSE', ticker: 'JETFREIGHT.NS', currency: '₹' },
   { name: 'J.G.Chemicals', symbol: 'JGCHEM', exchange: 'NSE', ticker: 'JGCHEM.NS', currency: '₹' },
@@ -1389,7 +1382,7 @@ const RAW_STOCKS = [
   { name: 'Kwality Wall\'s (India)', symbol: 'KWIL', exchange: 'NSE', ticker: 'KWIL.NS', currency: '₹' },
   { name: 'Lagnam Spintex', symbol: 'LAGNAM', exchange: 'NSE', ticker: 'LAGNAM.NS', currency: '₹' },
   { name: 'Lahoti Overseas', symbol: 'LAHOTIOV', exchange: 'NSE', ticker: 'LAHOTIOV.NS', currency: '₹' },
-  { name: 'Lorenzini Apparels', symbol: 'LAL', exchange: 'NSE', ticker: 'LAL.NS', currency: '₹' },
+  { name: 'Monteil', symbol: 'MONTEIL', exchange: 'NSE', ticker: 'MONTEIL.NS', currency: '₹', was: 'LAL' },
   { name: 'Dr. Lal Path Labs', symbol: 'LALPATHLAB', exchange: 'NSE', ticker: 'LALPATHLAB.NS', currency: '₹' },
   { name: 'Lambodhara Textiles', symbol: 'LAMBODHARA', exchange: 'NSE', ticker: 'LAMBODHARA.NS', currency: '₹' },
   { name: 'Lancor Holdings', symbol: 'LANCORHOL', exchange: 'NSE', ticker: 'LANCORHOL.NS', currency: '₹' },
@@ -1455,7 +1448,7 @@ const RAW_STOCKS = [
   { name: 'Maheshwari Logistics', symbol: 'MAHESHWARI', exchange: 'NSE', ticker: 'MAHESHWARI.NS', currency: '₹' },
   { name: 'Mahindra Lifespace Developers', symbol: 'MAHLIFE', exchange: 'NSE', ticker: 'MAHLIFE.NS', currency: '₹' },
   { name: 'Mahindra Logistics', symbol: 'MAHLOG', exchange: 'NSE', ticker: 'MAHLOG.NS', currency: '₹' },
-  { name: 'Maharashtra Scooters', symbol: 'MAHSCOOTER', exchange: 'NSE', ticker: 'MAHSCOOTER.NS', currency: '₹' },
+  { name: 'Bajaj Nivesh', symbol: 'BAJAJNIV', exchange: 'NSE', ticker: 'BAJAJNIV.NS', currency: '₹', was: 'MAHSCOOTER' },
   { name: 'Maharashtra Seamless', symbol: 'MAHSEAMLES', exchange: 'NSE', ticker: 'MAHSEAMLES.NS', currency: '₹' },
   { name: 'Maithan Alloys', symbol: 'MAITHANALL', exchange: 'NSE', ticker: 'MAITHANALL.NS', currency: '₹' },
   { name: 'Majestic Auto', symbol: 'MAJESAUT', exchange: 'NSE', ticker: 'MAJESAUT.NS', currency: '₹' },
@@ -1643,7 +1636,7 @@ const RAW_STOCKS = [
   { name: 'Norben Tea & Exports', symbol: 'NORBTEAEXP', exchange: 'NSE', ticker: 'NORBTEAEXP.NS', currency: '₹' },
   { name: 'Northern Arc Capital', symbol: 'NORTHARC', exchange: 'NSE', ticker: 'NORTHARC.NS', currency: '₹' },
   { name: 'Nova Agritech', symbol: 'NOVAAGRI', exchange: 'NSE', ticker: 'NOVAAGRI.NS', currency: '₹' },
-  { name: 'Novartis India', symbol: 'NOVARTIND', exchange: 'NSE', ticker: 'NOVARTIND.NS', currency: '₹' },
+  { name: 'Evonile Pharma', symbol: 'EVONILE', exchange: 'NSE', ticker: 'EVONILE.NS', currency: '₹', was: 'NOVARTIND' },
   { name: 'Network People Services Technologies', symbol: 'NPST', exchange: 'NSE', ticker: 'NPST.NS', currency: '₹' },
   { name: 'N R Agarwal Industries', symbol: 'NRAIL', exchange: 'NSE', ticker: 'NRAIL.NS', currency: '₹' },
   { name: 'NRB Bearing', symbol: 'NRBBEARING', exchange: 'NSE', ticker: 'NRBBEARING.NS', currency: '₹' },
@@ -1889,7 +1882,7 @@ const RAW_STOCKS = [
   { name: 'R&B Denims', symbol: 'RNBDENIMS', exchange: 'NSE', ticker: 'RNBDENIMS.NS', currency: '₹' },
   { name: 'Royal Orchid Hotels', symbol: 'ROHLTD', exchange: 'NSE', ticker: 'ROHLTD.NS', currency: '₹' },
   { name: 'Rolex Rings', symbol: 'ROLEXRINGS', exchange: 'NSE', ticker: 'ROLEXRINGS.NS', currency: '₹' },
-  { name: 'Raj Oil Mills', symbol: 'ROML', exchange: 'NSE', ticker: 'ROML.NS', currency: '₹' },
+  { name: 'Raj Consumer Care', symbol: 'RAJCC', exchange: 'NSE', ticker: 'RAJCC.NS', currency: '₹', was: 'ROML' },
   { name: 'Rossari Biotech', symbol: 'ROSSARI', exchange: 'NSE', ticker: 'ROSSARI.NS', currency: '₹' },
   { name: 'Rossell India', symbol: 'ROSSELLIND', exchange: 'NSE', ticker: 'ROSSELLIND.NS', currency: '₹' },
   { name: 'Rossell Techsys', symbol: 'ROSSTECH', exchange: 'NSE', ticker: 'ROSSTECH.NS', currency: '₹' },
@@ -2175,7 +2168,7 @@ const RAW_STOCKS = [
   { name: 'Systematix Corporate Services', symbol: 'SYSTMTXC', exchange: 'NSE', ticker: 'SYSTMTXC.NS', currency: '₹' },
   { name: 'Taal Tech', symbol: 'TAALTECH', exchange: 'NSE', ticker: 'TAALTECH.NS', currency: '₹' },
   { name: 'Tainwala Chemical and Plastic (I)', symbol: 'TAINWALCHM', exchange: 'NSE', ticker: 'TAINWALCHM.NS', currency: '₹' },
-  { name: 'Taj GVK Hotels & Resorts', symbol: 'TAJGVK', exchange: 'NSE', ticker: 'TAJGVK.NS', currency: '₹' },
+  { name: 'Krishna GVK Luxury Hotels', symbol: 'KRISHNAGVK', exchange: 'NSE', ticker: 'KRISHNAGVK.NS', currency: '₹', was: 'TAJGVK' },
   { name: 'Talbros Automotive Components', symbol: 'TALBROAUTO', exchange: 'NSE', ticker: 'TALBROAUTO.NS', currency: '₹' },
   { name: 'Tamboli Industries', symbol: 'TAMBOLIIN', exchange: 'NSE', ticker: 'TAMBOLIIN.NS', currency: '₹' },
   { name: 'Tanla Platforms', symbol: 'TANLA', exchange: 'NSE', ticker: 'TANLA.NS', currency: '₹' },
@@ -2301,7 +2294,7 @@ const RAW_STOCKS = [
   { name: 'UltraTech Cement', symbol: 'ULTRACEMCO', exchange: 'NSE', ticker: 'ULTRACEMCO.NS', currency: '₹' },
   { name: 'Ultramarine & Pigments', symbol: 'ULTRAMAR', exchange: 'NSE', ticker: 'ULTRAMAR.NS', currency: '₹' },
   { name: 'Uma Exports', symbol: 'UMAEXPORTS', exchange: 'NSE', ticker: 'UMAEXPORTS.NS', currency: '₹' },
-  { name: 'UMIYA BUILDCON LIMITED', symbol: 'UMIYA-MRO', exchange: 'NSE', ticker: 'UMIYA-MRO.NS', currency: '₹' },
+  { name: 'MRO-TEK Networks', symbol: 'MROTEK', exchange: 'NSE', ticker: 'MROTEK.NS', currency: '₹', was: 'UMIYA-MRO' },
   { name: 'Unichem Laboratories', symbol: 'UNICHEMLAB', exchange: 'NSE', ticker: 'UNICHEMLAB.NS', currency: '₹' },
   { name: 'United Drilling Tools', symbol: 'UNIDT', exchange: 'NSE', ticker: 'UNIDT.NS', currency: '₹' },
   { name: 'Unicommerce Esolutions', symbol: 'UNIECOM', exchange: 'NSE', ticker: 'UNIECOM.NS', currency: '₹' },
@@ -2309,7 +2302,7 @@ const RAW_STOCKS = [
   { name: 'Unimech Aerospace and Manufacturing', symbol: 'UNIMECH', exchange: 'NSE', ticker: 'UNIMECH.NS', currency: '₹' },
   { name: 'Union Bank of India', symbol: 'UNIONBANK', exchange: 'NSE', ticker: 'UNIONBANK.NS', currency: '₹' },
   { name: 'Uniparts India', symbol: 'UNIPARTS', exchange: 'NSE', ticker: 'UNIPARTS.NS', currency: '₹' },
-  { name: 'United Spirits', symbol: 'UNITDSPR', exchange: 'NSE', ticker: 'UNITDSPR.NS', currency: '₹' },
+  { name: 'United Spirits', symbol: 'UNITDSPR', exchange: 'NSE', ticker: 'UNITDSPR.NS', currency: '₹', was: 'MCDOWELL-N' },
   { name: 'Unitech', symbol: 'UNITECH', exchange: 'NSE', ticker: 'UNITECH.NS', currency: '₹' },
   { name: 'The United Nilgiri Tea Estates Company', symbol: 'UNITEDTEA', exchange: 'NSE', ticker: 'UNITEDTEA.NS', currency: '₹' },
   { name: 'Univastu India', symbol: 'UNIVASTU', exchange: 'NSE', ticker: 'UNIVASTU.NS', currency: '₹' },
@@ -2402,7 +2395,6 @@ const RAW_STOCKS = [
   { name: 'Wheels India', symbol: 'WHEELS', exchange: 'NSE', ticker: 'WHEELS.NS', currency: '₹' },
   { name: 'Whirlpool of India', symbol: 'WHIRLPOOL', exchange: 'NSE', ticker: 'WHIRLPOOL.NS', currency: '₹' },
   { name: 'Williamson Magor & Company', symbol: 'WILLAMAGOR', exchange: 'NSE', ticker: 'WILLAMAGOR.NS', currency: '₹' },
-  { name: 'Wim Plast', symbol: 'WIMPLAST', exchange: 'NSE', ticker: 'WIMPLAST.NS', currency: '₹' },
   { name: 'Windlas Biotech', symbol: 'WINDLAS', exchange: 'NSE', ticker: 'WINDLAS.NS', currency: '₹' },
   { name: 'Windsor Machines', symbol: 'WINDMACHIN', exchange: 'NSE', ticker: 'WINDMACHIN.NS', currency: '₹' },
   { name: 'The Western India Plywoods', symbol: 'WIPL', exchange: 'NSE', ticker: 'WIPL.NS', currency: '₹' },
@@ -2507,7 +2499,6 @@ const RAW_STOCKS = [
   { name: 'Colgate Palmolive', symbol: 'COLPAL', exchange: 'BSE', ticker: 'COLPAL.BO', currency: '₹' },
   { name: 'Varun Beverages', symbol: 'VBL', exchange: 'BSE', ticker: 'VBL.BO', currency: '₹' },
   { name: 'United Breweries', symbol: 'UBL', exchange: 'BSE', ticker: 'UBL.BO', currency: '₹' },
-  { name: 'United Spirits', symbol: 'MCDOWELL-N', exchange: 'BSE', ticker: 'MCDOWELL-N.BO', currency: '₹' },
   { name: 'Balrampur Chini', symbol: 'BALRAMCHIN', exchange: 'BSE', ticker: 'BALRAMCHIN.BO', currency: '₹' },
   { name: 'Radico Khaitan', symbol: 'RADICO', exchange: 'BSE', ticker: 'RADICO.BO', currency: '₹' },
   { name: 'Emami', symbol: 'EMAMILTD', exchange: 'BSE', ticker: 'EMAMILTD.BO', currency: '₹' },
@@ -2552,7 +2543,6 @@ const RAW_STOCKS = [
   { name: 'SAIL', symbol: 'SAIL', exchange: 'BSE', ticker: 'SAIL.BO', currency: '₹' },
   { name: 'Jindal Steel', symbol: 'JINDALSTEL', exchange: 'BSE', ticker: 'JINDALSTEL.BO', currency: '₹' },
   { name: 'NALCO', symbol: 'NATIONALUM', exchange: 'BSE', ticker: 'NATIONALUM.BO', currency: '₹' },
-  { name: 'Hindustan Zinc', symbol: 'HZL', exchange: 'BSE', ticker: 'HZL.BO', currency: '₹' },
   { name: 'APL Apollo Tubes', symbol: 'APLAPOLLO', exchange: 'BSE', ticker: 'APLAPOLLO.BO', currency: '₹' },
 
   // Infrastructure, Cement & Chemicals (BSE)
@@ -2591,16 +2581,13 @@ const RAW_STOCKS = [
   { name: 'Data Patterns', symbol: 'DATAPATTNS', exchange: 'BSE', ticker: 'DATAPATTNS.BO', currency: '₹' },
 
   // Asset Management, Brokers & Exchanges (BSE)
-  { name: 'BSE Ltd', symbol: 'BSE', exchange: 'BSE', ticker: 'BSE.BO', currency: '₹' },
   { name: 'MCX India', symbol: 'MCX', exchange: 'BSE', ticker: 'MCX.BO', currency: '₹' },
-  { name: 'CDSL', symbol: 'CDSL', exchange: 'BSE', ticker: 'CDSL.BO', currency: '₹' },
   { name: 'CAMS', symbol: 'CAMS', exchange: 'BSE', ticker: 'CAMS.BO', currency: '₹' },
   { name: 'Angel One', symbol: 'ANGELONE', exchange: 'BSE', ticker: 'ANGELONE.BO', currency: '₹' },
   { name: 'HDFC AMC', symbol: 'HDFCAMC', exchange: 'BSE', ticker: 'HDFCAMC.BO', currency: '₹' },
   { name: 'Nippon Life India', symbol: 'NAM-INDIA', exchange: 'BSE', ticker: 'NAM-INDIA.BO', currency: '₹' },
   { name: 'UTI AMC', symbol: 'UTIAMC', exchange: 'BSE', ticker: 'UTIAMC.BO', currency: '₹' },
   { name: 'Aditya Birla Capital', symbol: 'ABCAPITAL', exchange: 'BSE', ticker: 'ABCAPITAL.BO', currency: '₹' },
-  { name: 'ICICI Securities', symbol: 'ISEC', exchange: 'BSE', ticker: 'ISEC.BO', currency: '₹' },
 
   // Insurance & Housing Finance (BSE)
   { name: 'ICICI Lombard', symbol: 'ICICIGI', exchange: 'BSE', ticker: 'ICICIGI.BO', currency: '₹' },
@@ -2661,7 +2648,6 @@ const RAW_STOCKS = [
   { name: 'Vardhman Textiles', symbol: 'VTL', exchange: 'BSE', ticker: 'VTL.BO', currency: '₹' },
   { name: 'Raymond', symbol: 'RAYMOND', exchange: 'BSE', ticker: 'RAYMOND.BO', currency: '₹' },
   { name: 'Arvind', symbol: 'ARVIND', exchange: 'BSE', ticker: 'ARVIND.BO', currency: '₹' },
-  { name: 'Shoppers Stop', symbol: 'SHOPPERS', exchange: 'BSE', ticker: 'SHOPPERS.BO', currency: '₹' },
   { name: 'Nykaa', symbol: 'NYKAA', exchange: 'BSE', ticker: 'NYKAA.BO', currency: '₹' },
   { name: 'Bikaji Foods', symbol: 'BIKAJI', exchange: 'BSE', ticker: 'BIKAJI.BO', currency: '₹' },
 
@@ -2681,7 +2667,6 @@ const RAW_STOCKS = [
   { name: 'Alkem Laboratories', symbol: 'ALKEM', exchange: 'BSE', ticker: 'ALKEM.BO', currency: '₹' },
   { name: 'Ajanta Pharma', symbol: 'AJANTPHARM', exchange: 'BSE', ticker: 'AJANTPHARM.BO', currency: '₹' },
   { name: 'IPCA Labs', symbol: 'IPCALAB', exchange: 'BSE', ticker: 'IPCALAB.BO', currency: '₹' },
-  { name: 'JB Chemicals', symbol: 'JBCHEPHARM', exchange: 'BSE', ticker: 'JBCHEPHARM.BO', currency: '₹' },
   { name: 'Natco Pharma', symbol: 'NATCOPHARM', exchange: 'BSE', ticker: 'NATCOPHARM.BO', currency: '₹' },
   { name: 'Sanofi India', symbol: 'SANOFI', exchange: 'BSE', ticker: 'SANOFI.BO', currency: '₹' },
   { name: 'Pfizer India', symbol: 'PFIZER', exchange: 'BSE', ticker: 'PFIZER.BO', currency: '₹' },
@@ -2730,7 +2715,6 @@ const RAW_STOCKS = [
   { name: 'Zoom Video', symbol: 'ZM', exchange: 'NASDAQ', ticker: 'ZM', currency: '$' },
   { name: 'Pinterest', symbol: 'PINS', exchange: 'NASDAQ', ticker: 'PINS', currency: '$' },
   { name: 'Snap Inc.', symbol: 'SNAP', exchange: 'NASDAQ', ticker: 'SNAP', currency: '$' },
-  { name: 'Roku', symbol: 'ROKU', exchange: 'NASDAQ', ticker: 'ROKU', currency: '$' },
   { name: 'eBay', symbol: 'EBAY', exchange: 'NASDAQ', ticker: 'EBAY', currency: '$' },
   { name: 'Etsy', symbol: 'ETSY', exchange: 'NASDAQ', ticker: 'ETSY', currency: '$' },
   { name: 'Match Group', symbol: 'MTCH', exchange: 'NASDAQ', ticker: 'MTCH', currency: '$' },
@@ -2751,7 +2735,6 @@ const RAW_STOCKS = [
   { name: 'ASML Holding', symbol: 'ASML', exchange: 'NASDAQ', ticker: 'ASML', currency: '$' },
   { name: 'Arm Holdings', symbol: 'ARM', exchange: 'NASDAQ', ticker: 'ARM', currency: '$' },
   { name: 'Skyworks Solutions', symbol: 'SWKS', exchange: 'NASDAQ', ticker: 'SWKS', currency: '$' },
-  { name: 'Qorvo', symbol: 'QRVO', exchange: 'NASDAQ', ticker: 'QRVO', currency: '$' },
   { name: 'Western Digital', symbol: 'WDC', exchange: 'NASDAQ', ticker: 'WDC', currency: '$' },
   { name: 'Seagate Technology', symbol: 'STX', exchange: 'NASDAQ', ticker: 'STX', currency: '$' },
 
@@ -2769,7 +2752,6 @@ const RAW_STOCKS = [
   { name: 'MongoDB', symbol: 'MDB', exchange: 'NASDAQ', ticker: 'MDB', currency: '$' },
   { name: 'Okta', symbol: 'OKTA', exchange: 'NASDAQ', ticker: 'OKTA', currency: '$' },
   { name: 'Zscaler', symbol: 'ZS', exchange: 'NASDAQ', ticker: 'ZS', currency: '$' },
-  { name: 'Splunk', symbol: 'SPLK', exchange: 'NASDAQ', ticker: 'SPLK', currency: '$' },
   { name: 'DocuSign', symbol: 'DOCU', exchange: 'NASDAQ', ticker: 'DOCU', currency: '$' },
   { name: 'Snowflake', symbol: 'SNOW', exchange: 'NASDAQ', ticker: 'SNOW', currency: '$' },
   { name: 'AppLovin', symbol: 'APP', exchange: 'NASDAQ', ticker: 'APP', currency: '$' },
@@ -2786,7 +2768,6 @@ const RAW_STOCKS = [
   { name: 'DexCom', symbol: 'DXCM', exchange: 'NASDAQ', ticker: 'DXCM', currency: '$' },
   { name: 'Moderna', symbol: 'MRNA', exchange: 'NASDAQ', ticker: 'MRNA', currency: '$' },
   { name: 'Incyte', symbol: 'INCY', exchange: 'NASDAQ', ticker: 'INCY', currency: '$' },
-  { name: 'Exact Sciences', symbol: 'EXAS', exchange: 'NASDAQ', ticker: 'EXAS', currency: '$' },
   { name: 'Intellia Therapeutics', symbol: 'NTLA', exchange: 'NASDAQ', ticker: 'NTLA', currency: '$' },
   { name: 'CRISPR Therapeutics', symbol: 'CRSP', exchange: 'NASDAQ', ticker: 'CRSP', currency: '$' },
   { name: 'Viatris', symbol: 'VTRS', exchange: 'NASDAQ', ticker: 'VTRS', currency: '$' },
@@ -2807,7 +2788,6 @@ const RAW_STOCKS = [
   { name: 'Marriott Int.', symbol: 'MAR', exchange: 'NASDAQ', ticker: 'MAR', currency: '$' },
   { name: 'Hasbro', symbol: 'HAS', exchange: 'NASDAQ', ticker: 'HAS', currency: '$' },
   { name: 'Fox Corporation', symbol: 'FOXA', exchange: 'NASDAQ', ticker: 'FOXA', currency: '$' },
-  { name: 'Warner Bros. Discovery', symbol: 'WBD', exchange: 'NASDAQ', ticker: 'WBD', currency: '$' },
   { name: 'Sirius XM', symbol: 'SIRI', exchange: 'NASDAQ', ticker: 'SIRI', currency: '$' },
 
   // Industrial, Transport & Financial Tech (NASDAQ)
@@ -2859,7 +2839,7 @@ const RAW_STOCKS = [
   { name: 'Charles Schwab', symbol: 'SCHW', exchange: 'NYSE', ticker: 'SCHW', currency: '$' },
   { name: 'S&P Global', symbol: 'SPGI', exchange: 'NYSE', ticker: 'SPGI', currency: '$' },
   { name: 'CME Group', symbol: 'CME', exchange: 'NASDAQ', ticker: 'CME', currency: '$' },
-  { name: 'Marsh & McLennan', symbol: 'MMC', exchange: 'NYSE', ticker: 'MMC', currency: '$' },
+  { name: 'Marsh & McLennan', symbol: 'MRSH', exchange: 'NYSE', ticker: 'MRSH', currency: '$', was: 'MMC' },
   { name: 'Aon', symbol: 'AON', exchange: 'NYSE', ticker: 'AON', currency: '$' },
   { name: 'Chubb', symbol: 'CB', exchange: 'NYSE', ticker: 'CB', currency: '$' },
   { name: 'Progressive', symbol: 'PGR', exchange: 'NYSE', ticker: 'PGR', currency: '$' },
@@ -2867,9 +2847,8 @@ const RAW_STOCKS = [
   { name: 'PNC Financial', symbol: 'PNC', exchange: 'NYSE', ticker: 'PNC', currency: '$' },
   { name: 'Truist Financial', symbol: 'TFC', exchange: 'NYSE', ticker: 'TFC', currency: '$' },
   { name: 'Capital One', symbol: 'COF', exchange: 'NYSE', ticker: 'COF', currency: '$' },
-  { name: 'Bank of New York Mellon', symbol: 'BK', exchange: 'NYSE', ticker: 'BK', currency: '$' },
+  { name: 'Bank of New York Mellon', symbol: 'BNY', exchange: 'NYSE', ticker: 'BNY', currency: '$', was: 'BK' },
   { name: 'State Street', symbol: 'STT', exchange: 'NYSE', ticker: 'STT', currency: '$' },
-  { name: 'Discover Financial', symbol: 'DFS', exchange: 'NYSE', ticker: 'DFS', currency: '$' },
   { name: 'Synchrony Financial', symbol: 'SYF', exchange: 'NYSE', ticker: 'SYF', currency: '$' },
 
   // Healthcare, Pharma & Medical Devices (NYSE/NASDAQ)
@@ -2952,7 +2931,6 @@ const RAW_STOCKS = [
   { name: 'Comcast', symbol: 'CMCSA', exchange: 'NASDAQ', ticker: 'CMCSA', currency: '$' },
   { name: 'Live Nation', symbol: 'LYV', exchange: 'NYSE', ticker: 'LYV', currency: '$' },
   { name: 'Omnicom Group', symbol: 'OMC', exchange: 'NYSE', ticker: 'OMC', currency: '$' },
-  { name: 'Interpublic Group', symbol: 'IPG', exchange: 'NYSE', ticker: 'IPG', currency: '$' },
 
   // Materials & Chemicals (NYSE)
   { name: 'Linde', symbol: 'LIN', exchange: 'NYSE', ticker: 'LIN', currency: '$' },
@@ -2976,8 +2954,6 @@ const RAW_STOCKS = [
   { name: 'Realty Income', symbol: 'O', exchange: 'NYSE', ticker: 'O', currency: '$' },
   { name: 'VICI Properties', symbol: 'VICI', exchange: 'NYSE', ticker: 'VICI', currency: '$' },
   { name: 'Welltower', symbol: 'WELL', exchange: 'NYSE', ticker: 'WELL', currency: '$' },
-  { name: 'AvalonBay', symbol: 'AVB', exchange: 'NYSE', ticker: 'AVB', currency: '$' },
-  { name: 'Equity Residential', symbol: 'EQR', exchange: 'NYSE', ticker: 'EQR', currency: '$' },
 
   // Utilities (NYSE)
   { name: 'NextEra Energy', symbol: 'NEE', exchange: 'NYSE', ticker: 'NEE', currency: '$' },

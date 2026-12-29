@@ -81,22 +81,26 @@ export async function getShare(address: string): Promise<SharePage | null> {
   const wanted = address.trim().toUpperCase();
   const symbol = wanted.replace(/\.(NS|BO)$/, '');
   const listed =
-    STOCKS.find(s => s.ticker === wanted) ?? STOCKS.find(s => s.symbol === symbol && s.exchange === 'NSE') ?? STOCKS.find(s => s.symbol === symbol);
+    STOCKS.find(s => s.ticker === wanted) ??
+    STOCKS.find(s => s.symbol === symbol && s.exchange === 'NSE') ??
+    STOCKS.find(s => s.symbol === symbol);
   const exchange = listed?.exchange ?? (wanted.endsWith('.BO') ? 'BSE' : 'NSE');
+  const indian = exchange === 'NSE' || exchange === 'BSE';
   const [market, tonight] = await Promise.all([getMarket().catch(() => null), getTonightForShare()]);
-  const share = exchange === 'NSE' || exchange === 'BSE' ? market?.by.get(listed?.symbol ?? symbol) : undefined;
+  const share = indian ? market?.by.get(listed?.symbol ?? symbol) : undefined;
   if (!share && !listed) return null;
 
-  const call = tonight?.calls.find(c => c.symbol === symbol);
+  // By NSE code: in New York, HAL is Halliburton.
+  const call = indian ? tonight?.calls.find(c => c.symbol === (listed?.symbol ?? symbol)) : undefined;
   const page: SharePage = {
     ticker: listed?.ticker ?? `${symbol}.NS`,
     symbol: listed?.symbol ?? symbol,
     exchange,
-    name: call?.name ?? share?.name ?? shareName(symbol, listed?.name),
+    name: call?.name ?? share?.name ?? (indian ? shareName(listed?.symbol ?? symbol, listed?.name) : (listed?.name ?? symbol)),
     sector: call?.sector || share?.sec || '',
     // One of tonight's calls keeps the colour it has on the home page.
     hue: call?.hue ?? hueOf(share),
-    currency: exchange === 'NSE' || exchange === 'BSE' ? '₹' : '$',
+    currency: indian ? '₹' : '$',
     price: share?.price ?? null,
     change: share?.chg ?? null,
     asOf: market?.asOf ?? null,

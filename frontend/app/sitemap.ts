@@ -1,11 +1,13 @@
 import type { MetadataRoute } from 'next';
+import { sharePath } from '@/lib/market';
+import { getMarket } from '@/lib/server/market';
 import { SITE_URL } from '@/lib/site';
 import { STOCKS } from './stocks';
 import { SCREENS, SECTOR_INFO } from './screens/screen-data';
 
 // Every public page: the main sections, each screen and sector, the legal
-// pages and one page per NSE stock.
-export default function sitemap(): MetadataRoute.Sitemap {
+// pages and one page for each company in the market table.
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
   const page = (path: string, priority: number, changeFrequency: MetadataRoute.Sitemap[number]['changeFrequency']) => ({
     url: `${SITE_URL}${path}`,
@@ -13,12 +15,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
     changeFrequency,
     priority,
   });
-  const seen = new Set<string>();
-  const stocks = STOCKS.filter(stock => {
-    if (stock.exchange !== 'NSE' || seen.has(stock.ticker)) return false;
-    seen.add(stock.ticker);
-    return true;
-  });
+  const market = await getMarket().catch(() => null);
+  const symbols = market ? market.shares.map(share => share.sym) : STOCKS.filter(stock => stock.exchange === 'NSE').map(stock => stock.symbol);
   return [
     page('/', 1, 'daily'),
     page('/screens', 0.9, 'daily'),
@@ -28,6 +26,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
     ...Object.keys(SECTOR_INFO).map(sector => page(`/screens/sector/${encodeURIComponent(sector)}`, 0.6, 'daily')),
     page('/privacy', 0.3, 'yearly'),
     page('/terms', 0.3, 'yearly'),
-    ...stocks.map(stock => page(`/stock/${encodeURIComponent(stock.ticker)}`, 0.5, 'daily')),
+    ...symbols.map(symbol => page(sharePath(symbol), 0.5, 'daily')),
   ];
 }

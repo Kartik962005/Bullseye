@@ -42,11 +42,11 @@ function rowsFor(query: string, market: Market | undefined, failed: boolean, ton
   }
   if (!market) return { title: failed ? 'The list of shares did not load. Type again to retry.' : 'Loading the shares…', rows: [] };
   const found = find(market, query);
-  const rows = (found?.rows ?? []).slice(0, MOST).map(rowOf);
-  for (const other of found?.others ?? []) {
-    if (rows.length >= MOST) break;
-    rows.push({ key: other.ticker, href: `/stock/${encodeURIComponent(other.ticker)}`, name: other.name, sym: `${other.sym}, ${other.exchange}`, hue: 'slate', price: null, change: null });
-  }
+  const here = (found?.rows ?? []).slice(0, MOST).map(rowOf);
+  const others = (found?.others ?? [])
+    .slice(0, MOST)
+    .map((o): Row => ({ key: o.ticker, href: `/stock/${encodeURIComponent(o.ticker)}`, name: o.name, sym: `${o.sym}, ${o.exchange}`, hue: 'slate', price: null, change: null }));
+  const rows = (found?.othersFirst ? [...others, ...here] : [...here, ...others]).slice(0, MOST);
   if (!rows.length) return { title: 'Nothing matches that. Try a name, a sector, or a rule such as “P/E under 12”.', rows };
   return { title: found!.title, rows, all: found!.rows.length > MOST ? found!.rows.length : undefined };
 }

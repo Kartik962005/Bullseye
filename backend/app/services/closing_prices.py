@@ -6,20 +6,17 @@ row on to the session that just closed, from one light Yahoo call per 20 shares:
 years of closes, and the day's range and volume. The call needs no cookie, so it also
 works from the web server, where Yahoo refuses the richer ones.
 
-Prices, moves, averages and RSI come out as the full build makes them. That build uses
-closes adjusted for dividends and demergers and this one plain ones, so a stored figure is
-not replaced: it is moved by as much as the same figure of the plain closes has moved
+Prices, moves, averages and RSI come out as the full build makes them. That build carries
+a demerger back through the older closes and this one takes them as they were, so a stored
+figure is not replaced: it is moved by as much as the same figure of these closes has moved
 since its day. Company figures that hang on the price (P/E, market value, yield) move
 with it. The opening price is not in the call, so the gap stays empty until the build.
-
-Against the full build on real shares (24 Dec 2026) prices, moves, RSI and averages were
-the same. The call lacks one past day for a few shares, so their longer returns can start
-a session off, up to five points for the wildest; the build puts that right at night.
 """
 from __future__ import annotations
 
 import os
 import time
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from typing import Any
@@ -29,6 +26,7 @@ import requests
 from app.services import stock_snapshot_service as table
 from app.services.data_service import YAHOO_HEADERS
 from app.services.email_theme import SITE_URL
+from app.services.spans import SPANS, start_of
 
 ENABLED = os.getenv("CLOSING_PRICES_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
 # Yahoo is 15 minutes behind the exchange, and the closing price is an average of the last half hour.
@@ -43,7 +41,9 @@ _CALLS_AT_ONCE = 3
 _MAX_MOVE = 0.25
 
 _LEVELS = ("sma20", "sma50", "sma200", "ema20")
-_RETURNS = {"ret_1w": 5, "ret_1m": 21, "ret_3m": 63, "ret_6m": 126, "ret_1y": 252}
+_RETURNS = {span.column: name for name, span in SPANS.items() if name != "day"}
+# The closes a figure needs before it means something: a company listed last month has no 50-day average.
+CLOSES_NEEDED = {"sma20": 20, "ema20": 20, "sma50": 50, "sma200": 200, "rsi14": 15}
 _WITH_PRICE = ("trailing_pe", "forward_pe", "price_to_book", "market_cap", "market_cap_cr")
 _COLUMNS = ",".join((
     "ticker", "symbol", "price", "latest_date", "rsi14", "atr14", "vwap10", "high_52w", "low_52w", "volume_sma20",
@@ -51,17 +51,19 @@ _COLUMNS = ",".join((
 ))
 
 
-def _figures(closes: list[float], seen: int) -> tuple[dict[str, float], dict[str, float]]:
+def _figures(days: list[int], closes: list[float], seen: int) -> tuple[dict[str, float], dict[str, float]]:
     """Averages, RSI and returns, worked out as screener_service does: after the first
-    `seen` closes (what the stored row was made from), and after all of them."""
+    `seen` closes (what the stored row was made from), and after all of them. Without
+    those that so few closes cannot give. The days are ordinals."""
     old: dict[str, float] = {}
     new: dict[str, float] = {}
     for out, count in ((old, seen), (new, len(closes))):
-        for name, days in (("sma20", 20), ("sma50", 50), ("sma200", 200)):
-            window = closes[max(0, count - days):count]
-            out[name] = sum(window) / len(window)
-        for name, days in _RETURNS.items():
-            out[name] = closes[count - 1] / closes[max(0, count - 1 - days)]
+        for name, sessions in (("sma20", 20), ("sma50", 50), ("sma200", 200)):
+            if count >= CLOSES_NEEDED[name]:
+                out[name] = sum(closes[count - sessions:count]) / sessions
+        for name, span in _RETURNS.items():
+            if known := bisect_right(days, start_of(span, date.fromordinal(days[count - 1])).toordinal()):
+                out[name] = closes[count - 1] / closes[known - 1]
 
     # Running averages soon forget where they began: 150 closes back no longer counts.
     first = max(0, seen - 150)
@@ -74,8 +76,9 @@ def _figures(closes: list[float], seen: int) -> tuple[dict[str, float], dict[str
         loss = down if loss is None else loss + (down - loss) / 14
         if i == seen - 1 or i == len(closes) - 1:
             out = new if i == len(closes) - 1 else old
-            out["ema20"] = average
-            if loss:
+            if i + 1 >= CLOSES_NEEDED["ema20"]:
+                out["ema20"] = average
+            if loss and i + 1 >= CLOSES_NEEDED["rsi14"]:
                 out["rsi14"] = 100 - 100 / (1 + gain / loss)
     return old, new
 
@@ -115,7 +118,7 @@ def moved_row(row: dict[str, Any], answer: dict[str, Any], day: date) -> dict[st
     scale = closes[seen - 1] / row["price"]
     if abs(scale - 1) < 0.005:
         scale = 1.0
-    old, new = _figures(closes, seen)
+    old, new = _figures([*(when for when, _ in past), today], closes, seen)
     factor = price / (row["price"] * scale)
 
     out: dict[str, Any] = {
@@ -128,11 +131,15 @@ def moved_row(row: dict[str, Any], answer: dict[str, Any], day: date) -> dict[st
         "gap_pct": None,
     }
     for name in _LEVELS:
-        stored = row.get(name)
-        out[name] = _round(new[name] if stored is None else stored * scale * new[name] / old[name])
+        stored, now = row.get(name), new.get(name)
+        if stored is not None:
+            now = stored * scale * (now / old[name] if now and name in old else 1)
+        out[name] = _round(now)
     for name in _RETURNS:
-        stored = row.get(name)
-        out[name] = _round(((new[name] if stored is None else (1 + stored / 100) * new[name] / old[name]) - 1) * 100)
+        stored, now = row.get(name), new.get(name)
+        if stored is not None:
+            now = (1 + stored / 100) * (now / old[name] if now and name in old else 1)
+        out[name] = None if now is None else _round((now - 1) * 100)
     stored_rsi, rsi = row.get("rsi14"), new.get("rsi14")
     if stored_rsi is not None and rsi is not None and "rsi14" in old:
         rsi = min(100.0, max(0.0, stored_rsi + rsi - old["rsi14"]))

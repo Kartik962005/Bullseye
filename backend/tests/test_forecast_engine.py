@@ -498,6 +498,17 @@ class RecentRecordTests(unittest.TestCase):
             self.assertEqual(dts._grade_tracked_calls(pd.Timestamp("2026-10-30").date(), history), 0)  # graded once
             self.assertEqual(dts._tracked_sessions(1), [("2026-10-30", {"sell": {"calls": 2, "moved": 1, "market": 1}})])
 
+    def test_an_open_window_costs_no_prices(self):
+        # After a restart in the evening the grading runs again. It used to load 200 histories for these.
+        run = {"id": "r3", "run_date": "2026-10-29", "target_date": "2026-10-30", "market": "NSE", "risk_level": dts.DEFAULT_RISK_LEVEL,
+               "model_version": dts._engine_tag(3), "summary": {"horizon_days": 3, "tracking": {"sell": ["AAA.NS"]}}}
+        with unittest.mock.patch.object(dts, "supabase", None), unittest.mock.patch.object(dts, "_MEMORY_RUNS", [run]), \
+             unittest.mock.patch.object(dts, "_benchmark_move", return_value=None) as benchmark:
+            dts._grade_tracked_calls(pd.Timestamp("2026-11-02").date(), {})  # Friday, Monday, and Tuesday is to come.
+            benchmark.assert_not_called()
+            dts._grade_tracked_calls(pd.Timestamp("2026-11-03").date(), {})
+            benchmark.assert_called_once()
+
     def test_an_unclosed_window_is_not_remembered_as_final(self):
         tickers = [f"S{i}.NS" for i in range(45)]
         start = pd.Timestamp("2026-10-26")

@@ -7,10 +7,12 @@ import pandas as pd
 
 from app.services import ask_ai_service as ask
 from app.services import ask_ai_history_service as kept
+from app.services import llm_client
 from app.services import stock_ai_service as one_share
-from app.services.llm_client import plain_dashes
+from app.services.llm_client import chat_with_facts, numbers_not_in, plain_dashes, wrong_way_round
+from app.services.market_answer import Said
 from app.services.rule_chat import test_asked as asked_to_test  # Under its own name it would look like a test.
-from app.services.share_finder import find_share, find_shares, index_in, index_name, without_names
+from app.services.share_finder import find_share, find_shares, index_in, index_name, other_name, without_names
 
 
 def listed(symbol, name, full_name=None, exchange="NSE"):
@@ -137,10 +139,9 @@ class WhichCompanyTests(unittest.TestCase):
             mock.patch.object(one_share, "get_rescaled_history", return_value=prices) as asked,
             mock.patch.object(one_share, "_fundamental_context", return_value=[]),
         ):
-            other, _ = one_share._comparison_context("Is TCS dearer than Apple or Infosys?", "TCS.NS", SHARES)
-        self.assertEqual(other, "INFY.NS")  # An Indian share is compared with an Indian one.
+            others = one_share._compared_with("Is TCS dearer than Apple or Infosys?", "TCS.NS", SHARES)
+        self.assertEqual(list(others), ["Infosys"])  # An Indian share is compared with an Indian one.
         self.assertEqual(asked.call_args.args[0], "INFY.NS")
-
 
     def test_an_index_is_not_its_shares(self):
         wanted = {
@@ -167,8 +168,81 @@ class OneShareTests(unittest.TestCase):
         self.assertEqual(one_share._without_reasons(said), "TCS fell 25% over the past year. Its P/E is 17.")
 
     def test_numbers_with_their_units(self):
-        self.assertEqual(ask._not_in("It made 12.3% over 26 trades, and 5 of them lost.", "made 12.34%, 26 trades"), ["5"])
-        self.assertEqual(ask._not_in("Fewer than forty percent won.", "38 of 100"), ["forty"])
+        self.assertEqual(numbers_not_in("It made 12.3% over 26 trades, and 5 of them lost.", "made 12.34%, 26 trades"), ["5"])
+        self.assertEqual(numbers_not_in("Fewer than forty percent won.", "38 of 100"), ["forty"])
+        self.assertEqual(numbers_not_in("Over 6 months it stayed above its 200-day average.", ""), [])
+
+    def test_what_to_buy_is_left_to_the_reader(self):
+        said = "ITC appears to be the better buy compared to HUL. Its P/E is 20. If you prefer a higher yield, SBI is a good investment."
+        self.assertEqual(one_share._without_advice(said), "Its P/E is 20.")
+        for right in ("Whether it is a good buy depends on your own plans.", "It is not a safe bet at this price.", "Its return on equity is better than that of HUL."):
+            with self.subTest(right):
+                self.assertEqual(one_share._without_advice(right), right)
+
+    def test_a_number_said_of_another_time(self):
+        rows = [["Year to date %", -24.73], ["From 52-week high %", -42.33], ["1 year %", -20.04], ["6 months %", 8.0]]
+        self.assertEqual(one_share._mixed_up("Nvidia is down 42.3% this year.", rows), ["42.3% (this year)"])
+        self.assertEqual(one_share._mixed_up("It fell 24.7% this year, and 25% over the past year.", rows), ["25% (1 year)"])
+        for right in (
+            "Nvidia is down 24.7% this year and stands 42.3% below its highest price.", "Over the past year, it fell 20%.", "It rose 8% over the past six months but is down 25% year to date.", "Over the past year it rose more than 3% on 18 days.", "Its revenue grew 60% over the past year.",
+        ):  # fmt: skip
+            with self.subTest(right):
+                self.assertEqual(one_share._mixed_up(right, rows), [])
+
+    def test_which_company_has_more_of_what(self):
+        tcs = [["P/E (trailing)", "17.32 (sector median 22.67)"], ["Return on equity %", "45.6 (sector median 13.6)"], ["Price / book", 7.51], ["Market cap", "₹8.94 lakh crore"]]
+        infosys = [["P/E (trailing)", "14.45 (sector median 22.67)"], ["Return on equity %", None], ["Price / book", 7.51]]
+        tcs, infosys = [["1 year %", -24.0], ["From 52-week high %", -26.2], *tcs], [["1 year %", -33.8], ["From 52-week high %", -37.0], *infosys]
+        self.assertEqual(
+            one_share._side_by_side({"TCS": tcs, "Infosys": infosys}).split("\n"),
+            ["Side by side:", "P/E (trailing): TCS (17.32) has a higher one than Infosys (14.45)", "Its 52-week high: TCS (26.2% below) is closer to it than Infosys (37.0% below)", "Change of the price over the past year: TCS (fell 24.0%) did better than Infosys (fell 33.8%)"],
+        )  # fmt: skip
+        self.assertIn("P/E (trailing): TCS (17.32) has the highest one, and the lowest has Wipro (12.0)", one_share._side_by_side({"TCS": tcs, "Infosys": infosys, "Wipro": [["P/E (trailing)", 12.0]]}))
+        self.assertEqual(one_share._side_by_side({"TCS": tcs}), "")
+
+    def test_the_wrong_side_of_an_average(self):
+        tcs = [["Last close", 100.0], ["20-day average price", 104.0], ["50-day average price", 101.0], ["200-day average price", 95.0]]
+        infosys = [["Last close", 100.0], ["200-day average price", 105.0]]
+        for right in ("TCS trades below its 20- and 50-day averages but above its 200-day average.", "The 50-day average is above the 200-day average.", "It closed under the 20-day average, and over its 200 day one."):
+            with self.subTest(right):
+                self.assertEqual(one_share._mixed_up(right, tcs), [])
+        self.assertEqual(one_share._mixed_up("It trades above its 50- and 200-day averages.", tcs), ["above the 50-day average"])
+        self.assertEqual(one_share._mixed_up("Both trade above their 200-day averages.", tcs + infosys), ["above the 200-day average"])
+        self.assertEqual(one_share._mixed_up("TCS is above its 200-day average and Infosys below its 200-day average.", tcs + infosys), [])
+
+    def test_lower_is_lower(self):
+        for wrong, said in (
+            ("Wipro has a lower price-to-book ratio of 2.28 compared with 2.15 for HDFC Bank.", ["2.28 is not lower than 2.15"]),
+            ("Its P/E of 14.5 is higher than the 17.3 of TCS.", ["14.5 is not higher than 17.3"]),
+        ):  # fmt: skip
+            self.assertEqual(wrong_way_round(wrong), said)
+        for right in (
+            "HDFC Bank has a lower P/E (18.6 versus 20.2) and a higher dividend yield (1.52% versus 0.73%).", "The lower multiples come despite its higher yield (1.5% versus 0.7%).", "The larger bank trades at a lower P/E (18.6 vs 20.2).",
+            "It has a lower P/E, and its return on equity is 16.5% versus 11.0%.", "It fell 22.9% versus 32.6% for Infosys.", "It has a dividend yield of 2.52% that is higher than the sector median. Its return on equity is 11.7%.", "Its P/E of 1,018.6 is higher than 20.2.",
+        ):  # fmt: skip
+            with self.subTest(right):
+                self.assertEqual(wrong_way_round(right), [])
+
+    def test_the_model_hears_once_which_numbers_are_wrong(self):
+        ask_it = lambda *said: mock.patch.object(llm_client, "chat", side_effect=[{"text": text} for text in said])  # noqa: E731
+        with ask_it("It fell 43%.", "It fell 25%.") as chat:
+            self.assertEqual(chat_with_facts([{"role": "user", "content": "How is it?"}], "fell 25.0%")["text"], "It fell 25%.")
+            self.assertIn("43", chat.call_args.args[0][-1]["content"])
+        with ask_it("It fell 43%.", "It fell 44%.") as chat:
+            self.assertIsNone(chat_with_facts([], "fell 25.0%"))
+        with ask_it("It fell 25% today.", "It fell 25% this year.") as chat:
+            self.assertEqual(chat_with_facts([], "25", lambda said: ["25% (today)"] if "today" in said else [])["text"], "It fell 25% this year.")
+
+    def test_a_company_under_the_name_people_use(self):
+        self.assertEqual(other_name("How is zomato doing?", "ETERNAL.NS", "Eternal Limited"), "Zomato")
+        for question, ticker, name in (("How is HUL doing?", "HINDUNILVR.NS", "Hindustan Unilever Limited"), ("How is Eternal doing?", "ETERNAL.NS", "Eternal Limited"), ("l&t this year", "LT.NS", "Larsen & Toubro Limited")):
+            with self.subTest(question):
+                self.assertIsNone(other_name(question, ticker, name))
+
+    def test_a_code_that_two_exchanges_know(self):
+        self.assertEqual((ask._company_name("HAL.NS", SHARES), ask._company_name("HAL", SHARES)), ("Hindustan Aeronautics", "Halliburton"))
+
+    def test_amounts_with_their_units(self):
         for column, value, wanted in (("market_cap", 5_00_00_00_000, "crore"), ("trailing_pe", 12.345, "12.3"), ("roe", None, None)):
             said = ask._with_its_unit(column, value)
             self.assertTrue(said is None if wanted is None else wanted in said, said)
@@ -195,6 +269,20 @@ class FollowUpTests(unittest.TestCase):
             ask.run_ask_ai("How does that compare with Infosys?", self.ABOUT_TCS, SHARES)
         self.assertEqual(about.call_args.args[:2], ("How does that compare with Infosys? (TCS.NS)", "TCS.NS"))
         self.assertEqual(find_shares(about.call_args.args[0], SHARES), ["INFY.NS", "TCS.NS"])
+
+    def test_two_companies_are_no_search_among_all_shares(self):
+        for question, goes_to in (("Which is cheaper, HDFC Bank or ICICI Bank?", "_about_a_share"), ("Has it beaten Infosys in profit growth?", "_about_a_share"), ("Which banks are cheaper than HDFC Bank and ICICI Bank?", "_screening_answer")):
+            with self.subTest(question), mock.patch.object(ask, "_about_a_share", return_value={"answer": "", "suggestions": []}) as about, mock.patch.object(ask, "_screening_answer", return_value={"answer": "", "suggestions": []}) as search:
+                ask.run_ask_ai(question, self.ABOUT_TCS, SHARES)
+                (about if goes_to == "_about_a_share" else search).assert_called_once()
+
+    def test_a_comparison_that_names_both_sides_needs_no_share_before(self):
+        for question, wanted in (
+            ("Is it cheaper than Infosys?", True), ("Is Infosys cheaper?", True), ("better than Infosys?", True), ("Has it beaten Infosys this year?", True),
+            ("Is Infosys doing better than the Nifty?", False), ("Has Infosys beaten the market?", False), ("Is Infosys better than last year?", False), ("Is Infosys cheaper than TCS?", False), ("How is Infosys doing?", False),
+        ):  # fmt: skip
+            with self.subTest(question):
+                self.assertEqual(ask._lacks_a_side(question, SHARES), wanted)
 
     def test_other_questions_are_not(self):
         for question in ("What is a P/E ratio?", "Is it a good time to buy banks?", "Show me the top 10 banks", "Which of these are cheap?", "Is it true that markets fall in October?"):
@@ -224,9 +312,33 @@ class FollowUpTests(unittest.TestCase):
                 self.assertEqual((call_on if function == "call_on" else against).call_args.args[1], "TCS" if function == "call_on" else "TCS.NS")
 
     def test_only_a_time_goes_on_about_the_share_before(self):
-        with mock.patch.object(ask, "_looked_up", return_value={"answer": "It fell.", "suggestions": []}) as looked_up:
-            ask.run_ask_ai("And over the last 5 years?", self.ABOUT_TCS, SHARES)
-        self.assertEqual(looked_up.call_args.args[:2], ("How has it done over the last 5 years? (TCS.NS)", "TCS.NS"))
+        with mock.patch.object(ask, "shares_did", return_value=Said("It fell.", [])) as did:
+            self.assertEqual(ask.run_ask_ai("And over the last 5 years?", self.ABOUT_TCS, SHARES)["answer"], "It fell.")
+        self.assertEqual(did.call_args.args, ("How has it done over the last 5 years?", [("TCS.NS", "TCS")]))
+
+    def test_another_share_after_how_the_first_one_did(self):
+        with mock.patch.object(ask, "shares_did", return_value=Said("It rose.", [])) as did:
+            self.assertEqual(ask.run_ask_ai("And Infosys?", self.ABOUT_TCS, SHARES)["answer"], "It rose.")
+        self.assertEqual(did.call_args.args, ("How has it done over the last year?", [("INFY.NS", "Infosys")]))
+
+    def test_which_of_those_named_before(self):
+        both = [{"role": "user", "content": "Compare HDFC Bank and ICICI Bank"}, {"role": "assistant", "content": "HDFC Bank is cheaper than SBI too."}]
+        one_by_one = [*self.ABOUT_TCS, {"role": "user", "content": "And Infosys?"}, {"role": "assistant", "content": "Infosys fell."}]
+        for chat, question, wanted in (
+            (both, "Which did better this year?", ["HDFCBANK.NS", "ICICIBANK.NS"]),
+            ([*both, {"role": "user", "content": "Which did better this year?"}], "And which is cheaper?", ["HDFCBANK.NS", "ICICIBANK.NS"]),
+            (one_by_one, "Which one fell more?", ["TCS.NS", "INFY.NS"]),
+            ([*self.ABOUT_TCS, {"role": "user", "content": "Has it beaten Infosys this year?"}], "Which has the better margins?", ["TCS.NS", "INFY.NS"]),
+            (self.ABOUT_TCS, "Which did better?", []), (both, "Which stocks did best this year?", []), (both, "Which did better, TCS or Infosys?", []), (self.MOVERS, "Which is cheaper?", []),
+        ):  # fmt: skip
+            with self.subTest(question):
+                self.assertEqual(ask._to_choose_from(question, chat, SHARES), wanted)
+        with mock.patch.object(ask, "shares_did", return_value=Said("ICICI Bank did better.", [])) as did:
+            ask.run_ask_ai("Which did better this year?", both, SHARES)
+        self.assertEqual(did.call_args.args[1], [("HDFCBANK.NS", "HDFC Bank"), ("ICICIBANK.NS", "ICICI Bank")])
+        with mock.patch.object(ask, "shares_did", return_value=Said("TCS did better.", [])) as did:
+            ask.run_ask_ai("How has it done compared with Infosys this year?", self.ABOUT_TCS, SHARES)
+        self.assertEqual(did.call_args.args[1], [("TCS.NS", "TCS"), ("INFY.NS", "Infosys")])
 
     def test_nothing_to_tap_that_was_just_asked(self):
         answer = {"answer": "Done.", "suggestions": ["What is its RSI?", "Backtest TCS", "How has TCS done over the last year?"]}
