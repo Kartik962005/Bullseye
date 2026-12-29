@@ -30,7 +30,7 @@ export function SharePlan({ call, tonight, target }: { call: Call; tonight: Toni
         <h2>The plan for {weekday(target)}</h2>
         <div>
           <p>
-            {call.facts.slice(0, 2).map(factSentence).join(' ')} Our model gives it a {call.chance.toFixed(1)}% chance of {sell ? 'trailing' : 'beating'} the market {whenIs(target, today)}.
+            {call.facts.slice(0, 2).map(factSentence).join(' ')} Our model gives it a {Math.round(call.chance)}% chance of {sell ? 'trailing' : 'beating'} the market {whenIs(target, today)}.
             {typical ? ` A typical share ${sell ? 'trails' : 'beats'} it on ${sell ? typical : 100 - typical}% of days.` : ''}
           </p>
         </div>

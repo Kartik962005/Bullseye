@@ -45,7 +45,7 @@ export function Trio({ calls, target, levels }: { calls: Call[]; target: string;
               </span>
               <Spark closes={call.closes.slice(-120)} width={480} height={190} />
               <span className="tp">
-                <b>{call.chance.toFixed(1)}%</b>
+                <b>{Math.round(call.chance)}%</b>
                 <small>chance it {sell ? 'trails' : 'beats'} the market</small>
               </span>
               <span className="tx">

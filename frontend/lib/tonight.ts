@@ -93,7 +93,7 @@ export function story(call: Call, today: string, target: string) {
     head: [`It is ${move >= 0 ? 'up' : 'down'} ${Math.abs(move).toFixed(1)}%`, `over ${LOOK_BACK} sessions`] as const,
     move,
     rest: lines.length ? `${lines.join(', ')}.` : '',
-    model: `Our model gives it a ${call.chance.toFixed(1)}% chance of ${isSell(call) ? 'trailing' : 'beating'} the market ${sessionWord(target, today)}.`,
+    model: `Our model gives it a ${Math.round(call.chance)}% chance of ${isSell(call) ? 'trailing' : 'beating'} the market ${sessionWord(target, today)}.`,
   };
 }
 
