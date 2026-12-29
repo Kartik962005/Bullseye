@@ -1,22 +1,31 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useMemo, type ReactNode } from 'react';
 
-import type { AskAiResponse, Backtest, MoversScan, Scan, ScreenerResult } from '@/app/ask-ai/types';
+import type { AskAiResponse, Backtest, MoversScan, RuleSaid, Scan, ScreenerResult, Trade } from '@/app/ask-ai/types';
+import { Grid } from '@/components/site/Grid';
+import { SumGrid } from '@/components/stocks/SumGrid';
 import { Go } from '@/components/site/travel';
+import { SharesTable } from '@/components/stocks/SharesTable';
+import { columnsFromSql, fitting, rowOfScreen } from '@/lib/columns';
 import { shareName } from '@/lib/share-names';
-import { dayMonth, inr, pct as signed } from '@/lib/ui';
+import { dayMonth, inr, longDay, pct as signed, priceText } from '@/lib/ui';
 
-// What comes with an answer: a test of a rule, a scan, the day's movers, a list.
+import { joined } from './Words';
+
+// What comes with an answer: a test of a rule, the same on many shares, the biggest moves, a list.
 
 type Maybe = number | null | undefined;
 const has = (v: Maybe): v is number => typeof v === 'number' && Number.isFinite(v);
-const pct = (v: Maybe, digits = 1) => (has(v) ? signed(v, digits) : '');
-const tone = (v: Maybe) => (!has(v) || v === 0 ? undefined : v > 0 ? 'up' : 'dn');
+/** Large gains need no decimals: "+1,123%". */
+const pct = (v: Maybe, digits = 1) => (!has(v) ? '' : Math.abs(v) < 1000 ? signed(v, digits) : `${v > 0 ? '+' : '−'}${inr(Math.abs(v), 0)}%`);
+/** Green or red, and neither for a number that shows as 0. */
+const tone = (v: Maybe, digits = 1) => (!has(v) || Number(v.toFixed(digits)) === 0 ? undefined : v > 0 ? 'up' : 'dn');
 const short = (ticker: string) => ticker.replace(/\.(NS|BO)$/, '');
-const day = (date: string) => (/^\d{4}-\d{2}-\d{2}/.test(date) ? dayMonth(date, true) : date);
+const whole = (v: number) => inr(v, 0);
+const fullDay = (date: string) => `${longDay(date)} ${date.slice(0, 4)}`;
 
-function Block({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) {
+function Block({ title, side, children }: { title: string; side?: ReactNode; children?: ReactNode }) {
   return (
     <section className="rs">
       <h3>{title}</h3>
@@ -41,218 +50,196 @@ function Numbers({ rows }: { rows: Array<[name: string, value: string, tone?: st
   );
 }
 
-function Rule({ buy, sell }: { buy?: string; sell?: string }) {
-  if (!buy && !sell) return null;
-  return (
-    <p className="rule">
-      {buy && (
-        <>
-          Buys when <code>{buy}</code>
-        </>
-      )}
-      {buy && sell ? ', ' : ''}
-      {sell && (
-        <>
-          {buy ? 'sells' : 'Sells'} when <code>{sell}</code>
-        </>
-      )}
-      .
-    </p>
-  );
-}
+/** The rule in words, and what was added to it. */
+const Rule = ({ rule, assumed_exit: added }: RuleSaid) => (rule ? <p className="said">{joined(added ? `${rule} You did not say when to sell, so that part was added.` : rule)}</p> : null);
 
-function Table({ head, children }: { head: string[]; children: ReactNode }) {
-  return (
-    <div className="sideways">
-      <table className="tb2">
-        <thead>
-          <tr>
-            {head.map(name => (
-              <th key={name} scope="col">
-                {name}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
-  );
-}
+/** The time that a test covers and how its trades are made. */
+const How = ({ data: { from, to, how }, more }: { data: RuleSaid; more?: string }) => (from && to ? <p className="note">{[`Tested from ${fullDay(from)} to ${fullDay(to)}.`, how, more].filter(Boolean).join(' ')}</p> : null);
 
 function ShareCell({ ticker, symbol, name }: { ticker: string; symbol?: string; name?: string }) {
-  const sym = symbol || short(ticker);
   return (
     <th scope="row">
       <Go href={`/stock/${encodeURIComponent(ticker.includes('.') ? ticker : `${ticker}.NS`)}`} prefetch={false}>
-        {shareName(sym, name)}
+        {shareName(symbol || short(ticker), name)}
       </Go>
     </th>
   );
 }
 
-const Cell = ({ value, digits }: { value: Maybe; digits?: number }) => <td className={tone(value)}>{pct(value, digits)}</td>;
+const Move = ({ value, digits }: { value: Maybe; digits?: number }) => <td className={tone(value, digits)}>{pct(value, digits)}</td>;
+
+/** A day and, below it, the price of that day. */
+const At = ({ day, price }: { day: string; price: string }) => (
+  <>
+    {day}
+    <small>{price}</small>
+  </>
+);
+
+function Trades({ trades, open, total, money }: { trades: Trade[]; open?: Trade | null; total: number; money: (v: number) => string }) {
+  const shown = [...trades].reverse();
+  const count = shown.length + Number(Boolean(open));
+  if (!count) return null;
+  return (
+    <details>
+      <summary>{count < total ? `Its last ${count} trades` : count === 1 ? 'Its only trade' : `All ${count} trades`}</summary>
+      <Grid name="The trades" head={['Bought', 'Sold', 'Days', 'Result']}>
+        {[...(open ? [open] : []), ...shown].map(trade => (
+          <tr key={`${trade.buy_date} ${trade.sell_date}`}>
+            <th scope="row">
+              <At day={dayMonth(trade.buy_date, true)} price={money(trade.buy_price)} />
+            </th>
+            <td>{trade.sell_date && has(trade.sell_price) ? <At day={dayMonth(trade.sell_date, true)} price={money(trade.sell_price)} /> : <At day="Still open" price={has(trade.current_price) ? `${money(trade.current_price)} now` : ''} />}</td>
+            <td>{trade.holding_days}</td>
+            <Move value={trade.return_pct} />
+          </tr>
+        ))}
+      </Grid>
+      <p className="note">Each result is before costs.</p>
+    </details>
+  );
+}
 
 function Tested({ data, ticker }: { data: Backtest; ticker: string | null }) {
   const s = data.summary;
-  const signal = (data.current_signal || '').toUpperCase();
-  const trades = data.trades?.slice(-12).reverse() ?? [];
+  const dollars = Boolean(ticker && !/\.(NS|BO)$/.test(ticker));
+  const signal = data.current_signal?.toUpperCase();
   return (
-    <Block
-      title={`The rule${ticker ? ` on ${shareName(short(ticker))}` : ''}, tested`}
-      side={signal === 'BUY' || signal === 'SELL' ? `On the latest prices the rule says ${signal.toLowerCase()}.` : signal ? 'On the latest prices the rule says nothing new.' : null}
-    >
-      <Rule buy={data.buy_expr} sell={data.sell_expr} />
-      {s ? (
+    <Block title={`The rule on ${data.name ?? (ticker ? shareName(short(ticker)) : 'this share')}`}>
+      <Rule {...data} />
+      {s && (
         <Numbers
           rows={[
-            ['The rule made', pct(s.total_return_pct), tone(s.total_return_pct)],
-            ['Just holding made', pct(data.buy_and_hold_return_pct), tone(data.buy_and_hold_return_pct)],
-            ['Trades', String(s.total_trades)],
-            ['Trades that won', `${s.win_rate}%`],
-            ['Average trade', pct(s.avg_return_per_trade_pct, 2), tone(s.avg_return_per_trade_pct)],
-            ['Deepest fall', pct(s.max_drawdown_pct), has(s.max_drawdown_pct) && s.max_drawdown_pct !== 0 ? 'dn' : undefined],
-            ['Won for each 1 lost', has(s.profit_factor) ? s.profit_factor.toFixed(2) : ''],
+            ['The rule', pct(s.total_return_pct), tone(s.total_return_pct)],
+            ['Just holding', pct(data.buy_and_hold_return_pct), tone(data.buy_and_hold_return_pct)],
+            ['Trades', whole(s.total_trades)],
+            ['Trades that won', `${s.wins} of ${s.total_trades}`],
+            ['Average trade', pct(s.avg_return_per_trade_pct, 2), tone(s.avg_return_per_trade_pct, 2)],
+            ['Deepest fall', pct(s.max_drawdown_pct), tone(s.max_drawdown_pct)],
           ]}
         />
-      ) : (
-        <p>{data.warning || 'This rule never made a trade in the test period.'}</p>
       )}
-      {trades.length > 0 && (
-        <details>
-          <summary>The last {trades.length} trades</summary>
-          <Table head={['Bought', 'Sold', 'Days', 'Result']}>
-            {trades.map((trade, i) => (
-              <tr key={i}>
-                <th scope="row">
-                  {day(trade.buy_date)} at {inr(trade.buy_price)}
-                </th>
-                <td>
-                  {day(trade.sell_date)} at {inr(trade.sell_price)}
-                </td>
-                <td>{trade.holding_days}</td>
-                <Cell value={trade.return_pct} />
-              </tr>
-            ))}
-          </Table>
-        </details>
-      )}
+      <How data={data} more={signal === 'BUY' ? 'Its rule for buying came true at the last close.' : signal === 'SELL' ? 'Its rule for selling came true at the last close.' : undefined} />
+      {s && <Trades trades={data.trades ?? []} open={data.open_trade} total={s.total_trades} money={v => priceText(v, dollars ? '$' : '₹')} />}
     </Block>
   );
 }
 
 function Scanned({ data }: { data: Scan }) {
+  const ofThem = (count: number) => `${whole(count)} of ${whole(data.traded)}`;
   return (
-    <Block title="The rule on every share" side={data.partial ? `Only ${inr(data.scanned, 0)} of ${inr(data.universe ?? data.scanned, 0)} shares were done in time. Ask again to go on.` : null}>
-      <Rule buy={data.buy_expr} sell={data.sell_expr} />
-      <Numbers
-        rows={[
-          ['Shares tested', inr(data.scanned, 0)],
-          ['Made a trade', inr(data.traded, 0)],
-          ['Ended in profit', `${inr(data.profitable, 0)} of ${inr(data.traded, 0)}`],
-          ['Beat just holding', `${inr(data.beat_buy_hold, 0)} of ${inr(data.traded, 0)}`],
-          ['Average result', pct(data.avg_total_return_pct), tone(data.avg_total_return_pct)],
-        ]}
-      />
+    <Block title={`The rule on ${data.partial ? `${whole(data.scanned)} of ` : ''}${data.shares ?? `${whole(data.scanned)} shares`}`}>
+      <Rule {...data} />
+      {data.traded > 0 && (
+        <Numbers
+          rows={[
+            ['The rule, on average', pct(data.avg_total_return_pct), tone(data.avg_total_return_pct)],
+            ['Just holding, on average', pct(data.avg_buy_hold_pct), tone(data.avg_buy_hold_pct)],
+            ['Shares with a profit', ofThem(data.profitable)],
+            ['Better than holding', ofThem(data.beat_buy_hold)],
+            ['Trades', has(data.total_trades) ? whole(data.total_trades) : ''],
+            ['Trades that won', has(data.win_rate) ? `${data.win_rate.toFixed(0)}%` : ''],
+          ]}
+        />
+      )}
+      <How data={data} />
       {data.rows.length > 0 && (
-        <Table head={['Share', 'The rule', 'Holding', 'Difference', 'Trades', 'Won']}>
-          {data.rows.slice(0, 15).map(row => (
-            <tr key={row.ticker}>
-              <ShareCell {...row} />
-              <Cell value={row.total_return_pct} />
-              <Cell value={row.buy_hold_pct} />
-              <Cell value={row.alpha_pct} />
-              <td>{row.total_trades}</td>
-              <td>{row.win_rate}%</td>
-            </tr>
-          ))}
-        </Table>
+        <>
+          {data.rows.length < data.traded && <h4>The {data.rows.length} shares it did best on</h4>}
+          <Grid name="The shares" head={['Share', 'The rule', 'Just holding', 'Trades won']}>
+            {data.rows.map(row => (
+              <tr key={row.ticker}>
+                <ShareCell {...row} />
+                <Move value={row.total_return_pct} />
+                <Move value={row.buy_hold_pct} />
+                <td>
+                  {row.wins ?? Math.round((row.win_rate * row.total_trades) / 100)} of {row.total_trades}
+                </td>
+              </tr>
+            ))}
+          </Grid>
+        </>
       )}
     </Block>
   );
 }
 
+const OVER = { day: '', week: ' over the past week', month: ' over the past month' };
+
 function Movers({ data }: { data: MoversScan }) {
   const falls = /declin|loser|lower/i.test(data.direction || '');
+  const time = data.window ? OVER[data.window] : '';
   return (
     <Block
-      title={`Biggest ${falls ? 'falls' : 'rises'}${data.session_date ? ` on ${day(data.session_date)}` : ''}`}
-      side={data.ready ? `From ${inr(data.universe, 0)} shares.` : `${inr(data.coverage, 0)} of ${inr(data.universe, 0)} shares checked so far. Ask again in a moment for the full list.`}
+      title={`The biggest ${falls ? 'falls' : 'rises'}${time || (data.session_date ? ` on ${longDay(data.session_date)}` : '')}`}
+      side={data.ready ? null : `${whole(data.coverage)} of ${whole(data.universe)} shares are checked so far. Ask again in a moment for the full list.`}
     >
       {data.rows.length > 0 && (
-        <Table head={['Share', 'Move', 'Close']}>
-          {data.rows.slice(0, 15).map(row => (
+        <Grid name="The shares" head={['Share', 'Move', 'Price']}>
+          {data.rows.map(row => (
             <tr key={row.ticker}>
               <ShareCell {...row} />
-              <Cell value={row.change_pct} digits={2} />
+              <Move value={row.change_pct} digits={2} />
               <td>{inr(row.close)}</td>
             </tr>
           ))}
-        </Table>
+        </Grid>
       )}
     </Block>
   );
 }
 
 function Listed({ data }: { data: ScreenerResult }) {
-  const rows = (data.rows ?? []).filter(row => row.stock?.ticker || row.stock?.symbol);
+  const rows = useMemo(() => (data.rows ?? []).filter(row => row.stock?.symbol).map(rowOfScreen), [data.rows]);
+  const count = Math.max(data.count ?? 0, rows.length);
+  const more = count > rows.length;
+  if (data.table)
+    return (
+      <Block title={data.table.columns[0] === 'sector' ? 'By sector' : 'The numbers'} side={data.explanation}>
+        <SumGrid table={data.table} />
+      </Block>
+    );
+  if (!rows.length) return null;
   return (
-    <Block title={rows.length ? `${rows.length} ${rows.length === 1 ? 'share fits' : 'shares fit'}` : 'No share fits every rule'} side={data.matchedRules?.length ? `${data.matchedRules.slice(0, 6).join(', ')}.` : null}>
-      {rows.length > 0 && (
-        <Table head={['Share', 'P/E', 'ROE', 'Debt to equity', 'Sales growth', 'One year', 'Market value']}>
-          {rows.slice(0, 20).map((row, i) => (
-            <tr key={i}>
-              <ShareCell ticker={(row.stock!.ticker || row.stock!.symbol)!} symbol={row.stock!.symbol} name={row.stock!.name} />
-              <td>{has(row.pe) ? row.pe.toFixed(1) : ''}</td>
-              <td>{has(row.roe) ? `${row.roe.toFixed(1)}%` : ''}</td>
-              <td>{has(row.debtToEquity) ? row.debtToEquity.toFixed(2) : ''}</td>
-              <Cell value={row.revenueGrowth3Yr} />
-              <Cell value={row.technical?.return1yPct} digits={0} />
-              <td>{has(row.marketCapCr) ? `₹${inr(row.marketCapCr, 0)} cr` : ''}</td>
-            </tr>
-          ))}
-        </Table>
-      )}
+    <section className="rs lst">
+      <SharesTable level={3} title={fitting(count, data.more)} rows={rows} columns={columnsFromSql(data.columns)} empty={null} />
+      <p className="note">
+        {data.explanation && `${data.explanation.replace(/([^.!?])$/, '$1.')} `}
+        {more && `The first ${rows.length} are here. `}
+        {data.sql && (
+          <Go className="lk" href={`/screens?sql=${encodeURIComponent(data.sql)}`}>
+            {more ? `See all ${count} on the Stocks page` : 'Open this list on the Stocks page'}
+          </Go>
+        )}
+      </p>
+    </section>
+  );
+}
+
+/** Whether the rule of an answer has been saved for the emails. */
+export type RuleState = 'new' | 'saving' | 'saved';
+
+function ByEmail({ data, rule, onSave }: { data: Partial<AskAiResponse>; rule: RuleState; onSave: () => void }) {
+  const { alertable, quality } = data.strategy_alert!;
+  if (!alertable || !data.strategy_json) return <Block title="No email for this rule" side={quality?.reason} />;
+  return (
+    <Block title="Get an email when it fires" side={`${quality?.reason ?? ''} It is checked after every trading day.`}>
+      <button type="button" className="btn2" disabled={rule !== 'new'} onClick={onSave}>
+        {{ new: 'Save this rule', saving: 'Saving', saved: 'Saved' }[rule]}
+      </button>
     </Block>
   );
 }
 
-function Rules({ data, saving, onSave }: { data: Partial<AskAiResponse>; saving: boolean; onSave: () => void }) {
-  const alert = data.strategy_alert!;
-  const stats = data.mode === 'strategy' ? alert.stats : undefined;
-  return (
-    <>
-      {stats && (
-        <Block title="The rule across the market" side={!alert.alertable ? alert.quality?.reason : null}>
-          <Numbers
-            rows={[
-              ['Trades', inr(Number(stats.trades ?? 0), 0)],
-              ['Trades that won', `${Number(stats.win_rate ?? 0).toFixed(1)}%`],
-              ['Average trade', pct(Number(stats.avg_return_per_trade ?? 0), 2), tone(Number(stats.avg_return_per_trade ?? 0))],
-              ['Deepest fall', pct(Number(stats.max_drawdown ?? 0)), 'dn'],
-            ]}
-          />
-        </Block>
-      )}
-      {alert.alertable && data.strategy_json && (
-        <Block title="Get an email when it fires" side={alert.quality?.reason || 'This rule passed our quality checks.'}>
-          <button type="button" className="btn2" disabled={saving} onClick={onSave}>
-            {saving ? 'Saving' : 'Save this rule'}
-          </button>
-        </Block>
-      )}
-    </>
-  );
-}
-
-export function Results({ data, saving, onSave }: { data: Partial<AskAiResponse>; saving: boolean; onSave: () => void }) {
+export function Results({ data, rule, onSave }: { data: Partial<AskAiResponse>; rule: RuleState; onSave: () => void }) {
+  const { mode, scan } = data;
   return (
     <>
       {data.backtest && <Tested data={data.backtest} ticker={data.target_stock ?? null} />}
-      {data.strategy_alert && <Rules data={data} saving={saving} onSave={onSave} />}
-      {data.mode === 'movers' && data.scan && <Movers data={data.scan as MoversScan} />}
-      {data.mode === 'cross_scan' && data.scan && <Scanned data={data.scan as Scan} />}
-      {data.mode === 'screener' && data.screener && <Listed data={data.screener} />}
+      {scan && mode === 'movers' && <Movers data={scan as MoversScan} />}
+      {scan && (mode === 'cross_scan' || mode === 'strategy') && <Scanned data={scan as Scan} />}
+      {data.screener && mode === 'screener' && <Listed data={data.screener} />}
+      {data.strategy_alert && <ByEmail data={data} rule={rule} onSave={onSave} />}
     </>
   );
 }

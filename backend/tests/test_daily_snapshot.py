@@ -79,7 +79,7 @@ class FakeQuery:
         self.tests.append(lambda row: str(row.get(column) or "") < value)
         return self
 
-    def order(self, column):
+    def order(self, column, desc=False):
         return self  # the rows are kept in order
 
     def range(self, first, last):
@@ -94,6 +94,14 @@ class FakeQuery:
         self.write = (values, None)
         return self
 
+    def insert(self, payload):
+        self.write = ([payload], ["id"])
+        return self
+
+    def delete(self):
+        self.write = (None, None)
+        return self
+
     def execute(self):
         stored = self.db.tables.setdefault(self.name, [])
         found = [row for row in stored if all(test(row) for test in self.tests)]
@@ -104,7 +112,9 @@ class FakeQuery:
             raise self.db.error
         payload, key = self.write
         self.db.writes.append(self.name)
-        if key is None:
+        if payload is None:
+            stored[:] = [row for row in stored if row not in found]
+        elif key is None:
             for row in found:
                 row.update(payload)
         for new in payload if key else []:

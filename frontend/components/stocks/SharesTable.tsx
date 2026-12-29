@@ -17,6 +17,7 @@ const widthOf = (id: string) => WIDTH[id] ?? 11.5;
 const signOf = (v: number) => (Number(v.toFixed(2)) === 0 ? '' : v > 0 ? ' up' : ' dn');
 
 export function SharesTable({
+  level = 2,
   title,
   tools,
   rows,
@@ -28,6 +29,8 @@ export function SharesTable({
   empty,
   file,
 }: {
+  /** The rank of its heading on the page. */
+  level?: 2 | 3;
   title: ReactNode;
   tools?: ReactNode;
   /** In the order they arrive; `start` names the column that order follows, if any. */
@@ -40,13 +43,14 @@ export function SharesTable({
   kept?: TableMemory;
   onKeep?: (memory: TableMemory) => void;
   empty: ReactNode;
-  /** Name of the CSV file. */
-  file: string;
+  /** Name of the CSV file; without one there is none to download. */
+  file?: string;
 }) {
   const [order, setOrder] = useState<Order | null>(kept?.order ?? null);
   const [shown, setShown] = useState(kept?.shown ?? STEP);
   const body = useRef<HTMLTableSectionElement>(null);
   const travel = useTravel();
+  const Heading = level === 3 ? 'h3' : 'h2';
   const now = order ?? start;
   // Every column gets room for its longest value; the name takes what is left.
   const weight = columns.reduce((sum, id) => sum + widthOf(id), 0);
@@ -92,7 +96,7 @@ export function SharesTable({
   return (
     <>
       <div className="lh">
-        <h2 aria-live="polite">{title}</h2>
+        <Heading aria-live="polite">{title}</Heading>
         <div className="sels">
           {tools}
           {rows.length > 1 && (
@@ -173,9 +177,11 @@ export function SharesTable({
                 Show {Math.min(STEP, rows.length - shown)} more
               </button>
             )}
-            <button type="button" className="lk" onClick={download}>
-              Download all {rows.length === 1 ? 'of it' : rows.length.toLocaleString('en-IN')} as CSV
-            </button>
+            {file && (
+              <button type="button" className="lk" onClick={download}>
+                Download all {rows.length === 1 ? 'of it' : rows.length.toLocaleString('en-IN')} as CSV
+              </button>
+            )}
           </div>
         </>
       )}

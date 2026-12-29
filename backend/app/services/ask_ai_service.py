@@ -39,7 +39,7 @@ try:  # Persistent precomputed market snapshot (built off-server, read here).
 except Exception:  # noqa: BLE001 - degrade to live scans if unavailable
     stock_snapshot_service = None
 from app.strategies.rule_reader import limits_of
-from app.strategies.rule_test import costs_of, run_rule
+from app.strategies.rule_test import costs_of, how_it_trades, run_rule
 from app.strategies.rule_words import rule_in_words
 
 # How many stocks a cross-universe scan covers, ranked LARGEST FIRST by market
@@ -379,6 +379,7 @@ def _one_share_answer(
             "name": name,
             "trades": tested["trades"][-_TRADES_SHOWN:],
             "rule": words,
+            "how": how_it_trades(rule, cost),
             "assumed_exit": bool(rule.get("assumed_exit")),
             "alpha_vs_buy_hold_pct": round(numbers["total_return_pct"] - tested["buy_and_hold_return_pct"], 2) if numbers else None,
         }
@@ -428,7 +429,7 @@ def _scan_answer(rule: dict[str, Any], asked: Asked, stocks: list[dict[str, Any]
     return _reply(
         rule_report.on_many_shares(found, _scan(before, asked, stocks, known_only=True) if before else None),
         "cross_scan",
-        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": rule_in_words(rule), "assumed_exit": bool(rule.get("assumed_exit"))},
+        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": rule_in_words(rule), "how": how_it_trades(rule, found["cost_pct"]), "assumed_exit": bool(rule.get("assumed_exit"))},
         suggestions=[
             "Show me the best share for this rule in detail",
             "Hold for 10 days instead" if rule.get("stop_pct") else "Add an 8% stop-loss to this rule",
@@ -450,14 +451,14 @@ def _watched_answer(asked: Asked, stocks: list[dict[str, Any]]) -> dict[str, Any
     shares = shares_that_fit(_snapshot_rows_for_group("NSE"), universe, SCAN_LIMIT)
     if not shares:
         raise NoRule("I know no shares of that kind.")
-    kind = shares_in_words(universe)
-    found = {**scan_rule(strategy_engine.as_rule(spec), shares, _SCAN_BUDGET_SEC), "shares": f"{len(shares)} {kind}" if kind else f"the {len(shares)} largest NSE companies"}
+    kind, rule = shares_in_words(universe), strategy_engine.as_rule(spec)
+    found = {**scan_rule(rule, shares, _SCAN_BUDGET_SEC), "shares": f"{len(shares)} {kind}" if kind else f"the {len(shares)} largest NSE companies"}
     alertable, reason = worth_watching(found)
     words = strategy_engine.strategy_in_words(spec)
     return _reply(
         rule_report.on_many_shares(found),
         "strategy",
-        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": words, "assumed_exit": out["assumed"]},
+        scan={**found, "rows": found["rows"][:_ROWS_SHOWN], "rule": words, "how": how_it_trades(rule, found["cost_pct"]), "assumed_exit": out["assumed"]},
         strategy_json=spec,
         strategy_alert={"alertable": alertable, "quality": {"alertable": alertable, "reason": reason}, "rule": words, "disclaimer": strategy_engine.DISCLAIMER},
         disclaimer=strategy_engine.DISCLAIMER,

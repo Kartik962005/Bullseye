@@ -63,22 +63,24 @@ function cell(value: number | null, dollars: boolean) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '–';
   const whole = Math.abs(value) >= 1e5;
   const size = whole ? value / (dollars ? 1e6 : 1e7) : value;
-  const digits = !whole || Math.abs(size) < 100 ? 2 : 0;
+  const digits = !whole || (Math.abs(size) < 100 && Math.abs(size - Math.round(size)) > 0.004) ? 2 : 0;
   return size.toLocaleString(dollars ? 'en-US' : 'en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits }).replace('-', '−');
 }
 
-/** Lines where a minus means a loss, so that a bigger number is not a better one. */
+/** Lines where a minus is a bad thing, so that a bigger number is not a better one. */
 const PROFITS = new Set(['Gross Profit', 'Operating Income', 'EBITDA', 'Normalized EBITDA', 'Pretax Income', 'Net Income', 'Diluted EPS']);
+const BALANCES = new Set(['Retained Earnings', 'Stockholders Equity', 'Working Capital', 'Operating Cash Flow', 'Free Cash Flow']);
 
 /** How a line moved from the period before. */
 function moved(label: string, now: number | null, before: number | null) {
   if (typeof now !== 'number' || typeof before !== 'number' || !before) return '–';
   const size = Math.abs(now) / Math.abs(before) - 1;
   const digits = Math.abs(size) >= 1 ? 0 : 1;
-  if (now * before > 0 && !(now < 0 && PROFITS.has(label))) return pct(size * 100, digits);
-  if (!PROFITS.has(label)) return '–';
-  if (now * before <= 0) return now >= 0 ? 'to a profit' : 'to a loss';
-  return `${Math.abs(size * 100).toFixed(0)}% ${size > 0 ? 'worse' : 'better'}`;
+  const sides = PROFITS.has(label) ? ['profit', 'loss'] : BALANCES.has(label) ? ['plus', 'minus'] : null;
+  if (now * before > 0 && !(now < 0 && sides)) return pct(size * 100, digits);
+  if (!sides) return '–';
+  if (now * before <= 0) return `to a ${now >= 0 ? sides[0] : sides[1]}`;
+  return size >= 1 ? `${Math.round(size + 1)}× worse` : `${Math.abs(size * 100).toFixed(0)}% ${size > 0 ? 'worse' : 'better'}`;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -121,6 +123,8 @@ export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: 
   const columns = table.columns.slice(0, 5);
   // A period can be missing; then the two newest columns say nothing about one step.
   const compared = monthOf(columns[0]) - monthOf(columns[1]) === (kind.per === 'quarter' ? 3 : 12);
+  // Lakhs of crores need wider columns, or a minus sign slides under the names.
+  const long = table.rows.some(row => row.values.slice(0, 5).some(value => cell(value ?? null, dollars).length > 8));
   return (
     <section className="wrap rat" ref={root} id="accounts">
       <h2>The company’s accounts</h2>
@@ -147,7 +151,7 @@ export function ShareStatements({ ticker, dollars }: { ticker: string; dollars: 
         ))}
       </div>
       <div
-        className="fin"
+        className={long ? 'fin long' : 'fin'}
         key={kind.id}
         tabIndex={0}
         role="region"

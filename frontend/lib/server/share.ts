@@ -73,7 +73,7 @@ function near(share: Share, market: Market): Share[] {
 }
 
 /** The list as it was at most ten minutes ago; the browser asks for the newest itself. */
-const listNow = unstable_cache(() => getTonight(), ['tonight-on-share-pages'], { revalidate: 600 });
+const listNow = unstable_cache(() => getTonight(), ['tonight-on-share-pages-2'], { revalidate: 600 });
 export const getTonightForShare = () => listNow().catch(() => null);
 
 /** Everything the page shows about a share before the browser loads its chart; null if there is no such share. */

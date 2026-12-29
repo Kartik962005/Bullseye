@@ -449,7 +449,7 @@ def _parse_plan(text: str) -> dict[str, Any]:
             if isinstance(plan, dict):
                 if plan.get("sql"):
                     plan["sql"] = _clean_sql(str(plan["sql"]))
-                return plan
+                return {key: llm_client.plain_dashes(value) if key in ("text", "summary", "caveat") and isinstance(value, str) else value for key, value in plan.items()}
         except ValueError:
             pass
     return {"kind": "screen", "sql": _clean_sql(raw)}

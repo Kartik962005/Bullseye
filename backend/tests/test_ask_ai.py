@@ -488,6 +488,25 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(plain_dashes("ROE ≥15% and debt ≤ 0.5"), "ROE at least 15% and debt at most 0.5")
         self.assertEqual(plain_dashes("**Norms** — some sectors"), "**Norms**: some sectors")
 
+    def test_formulas_become_words(self):
+        for written, read in (
+            ("It is\n  \\[\n  \\text{P/E} = \\frac{\\text{Share price}}{\\text{Earnings per share}}\n  \\]\n- **Next**", "It is\n  P/E = Share price ÷ Earnings per share\n- **Next**"),
+            ("So \\(\\frac{120 - 100}{100} \\times 100 = 20\\%\\).", "So (120 - 100) ÷ 100 × 100 = 20%."),
+            ("$$R \\approx 5\\%$$", "R about 5%"),
+            ("A share at $140 rose to $150.", "A share at $140 rose to $150."),
+        ):  # fmt: skip
+            with self.subTest(written):
+                self.assertEqual(plain_dashes(written), read)
+
+    def test_thin_spaces_become_plain_ones(self):
+        for written, read in (
+            ("below their book value.\u202fSuryoday stands out at\u00a00.63", "below their book value. Suryoday stands out at 0.63"),
+            ("rose 5\u202f% over the 20\u2011day average", "rose 5% over the 20-day average"),
+            ("2021\u201105\u201131\u202f\u2192\u202f2026", "2021-05-31 → 2026"),
+        ):  # fmt: skip
+            with self.subTest(written):
+                self.assertEqual(plain_dashes(written), read)
+
     def test_a_saved_chat_remembers_its_list(self):
         answer = {"mode": "screener", "screener": {"explanation": "Banks below book value", "rows": [{"stock": {"symbol": "CANBK"}}, {"stock": {"symbol": "DCBBANK"}}]}}
         self.assertEqual(kept._assistant_data(answer)["screener"], answer["screener"])

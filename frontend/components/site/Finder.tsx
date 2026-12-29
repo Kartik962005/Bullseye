@@ -117,7 +117,7 @@ export function Finder() {
           autoComplete="off"
           spellCheck={false}
           enterKeyHint="go"
-          placeholder="A name, or say what you want"
+          placeholder="Name, sector or rule"
           value={query}
           onChange={event => {
             setQuery(event.target.value);

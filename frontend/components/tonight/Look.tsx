@@ -60,7 +60,7 @@ export function Look({ shares }: { shares: number }) {
           autoComplete="off"
           spellCheck={false}
           enterKeyHint="search"
-          placeholder="Banks below book value"
+          placeholder="Cheap IT shares"
           value={text}
           onFocus={() => setWanted(true)}
           onChange={event => ask(event.target.value)}

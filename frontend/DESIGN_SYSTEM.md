@@ -46,10 +46,22 @@ Red Hat Display for headings and large numbers, Red Hat Text for the rest. Body 
 - Two layouts: up to 860px a phone, with tabs at the bottom; above it a header.
 - Everything that can be pressed is at least 44px high.
 - Wide tables scroll inside their own box. The page itself never scrolls sideways.
+- A wide table keeps its first column in place (`components/site/Grid.tsx`). Nothing may show to the left of that column, and a column is either whole or gone at every resting place.
+- Phones are also short: 375 by 553 is a real screen. The first screen has to work there, with nothing on top of anything else.
+- A company's name wraps. It is never cut, and no letter of a price is.
+- A hint in a field has to fit a phone 320px wide.
+- All styles are global. Look for a class name before giving it to something new.
 
 ## Words
 
-- Plain and short, in the reader's terms: "Sell at 191.51 or better", not "entry band".
+- Plain and short, in the reader's terms: "Sell at 191.50 or better", not "entry band".
+- An order price is one that the exchange accepts: `orderPrice` in `lib/ui.ts`, and `order_price` in the backend for the emails. Both round to the same steps, so the site and the email always agree.
+- A trading rule is shown in words, never as code.
+- When something is missing, slow or partial, the page says so.
 - Up to three calls a day. Never promise a number of calls, or a profit.
 - Numbers that went against us are shown the same way as the others.
 - Every page says: "Research, not investment advice. Bullseye is not SEBI-registered."
+
+## Emails
+
+They follow the same rules, in the light colours only, because mail programs change dark ones in their own ways. The colours stand once, in `backend/app/services/email_theme.py`. An email has to fit 320px without scrolling sideways: put a share's prices under its name, not in more columns.

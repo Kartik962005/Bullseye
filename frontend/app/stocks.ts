@@ -887,7 +887,7 @@ const RAW_STOCKS = [
   { name: 'Escorts Kubota', symbol: 'ESCORTS', exchange: 'NSE', ticker: 'ESCORTS.NS', currency: '₹' },
   { name: 'Essar Shipping', symbol: 'ESSARSHPNG', exchange: 'NSE', ticker: 'ESSARSHPNG.NS', currency: '₹' },
   { name: 'Ester Industries', symbol: 'ESTER', exchange: 'NSE', ticker: 'ESTER.NS', currency: '₹' },
-  { name: 'ETERNAL LIMITED', symbol: 'ETERNAL', exchange: 'NSE', ticker: 'ETERNAL.NS', currency: '₹' },
+  { name: 'ETERNAL LIMITED', symbol: 'ETERNAL', exchange: 'NSE', ticker: 'ETERNAL.NS', currency: '₹', was: 'ZOMATO' },
   { name: 'Ethos', symbol: 'ETHOSLTD', exchange: 'NSE', ticker: 'ETHOSLTD.NS', currency: '₹' },
   { name: 'Eureka Forbes', symbol: 'EUREKAFORB', exchange: 'NSE', ticker: 'EUREKAFORB.NS', currency: '₹' },
   { name: 'Euro Panel Products', symbol: 'EUROBOND', exchange: 'NSE', ticker: 'EUROBOND.NS', currency: '₹' },

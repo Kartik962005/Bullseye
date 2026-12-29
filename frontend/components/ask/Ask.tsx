@@ -16,8 +16,8 @@ import { hueOf } from '@/lib/market';
 import { useMarket } from '@/lib/market-client';
 import { shareName } from '@/lib/share-names';
 import { isStill } from '@/lib/ui';
-import { Results } from './Results';
-import { Words } from './Words';
+import { Results, type RuleState } from './Results';
+import { plainWords, Words } from './Words';
 
 const API = '/api/backend/api/v1';
 // The server stops a scan of the whole market after 20 seconds; past this
@@ -28,19 +28,19 @@ type Group = { name: string; about: string; asks: string[] };
 
 const GROUPS: Group[] = [
   {
-    name: 'Test a rule',
-    about: 'It runs on years of real prices, against just holding the share.',
-    asks: ['Backtest: buy RELIANCE when RSI crosses below 30, sell when it crosses 70', 'If I buy TCS after it falls 5% in a week and sell on a 3% bounce, does it work?'],
-  },
-  {
-    name: 'Scan the market',
-    about: 'One idea on every NSE share, or the day’s biggest moves.',
-    asks: ['Which NSE stocks do best with a golden cross strategy?', 'Show me the biggest gainers on the last trading day'],
-  },
-  {
     name: 'Look something up',
-    about: 'Past prices, returns and indicators, straight from the data.',
-    asks: ['What was the price of INFY on 15 Oct 2024?', 'Current RSI and 50-day average for HDFCBANK'],
+    about: 'Prices, ratios and past returns, straight from the data.',
+    asks: ['Compare HDFC Bank and ICICI Bank', 'What was the price of Infosys on 15 October 2024?'],
+  },
+  {
+    name: 'Find shares',
+    about: 'Say what you want, or ask for the biggest moves.',
+    asks: ['Banks below their book value', 'Which shares rose the most this week?'],
+  },
+  {
+    name: 'Test a rule',
+    about: 'On five years of real prices, after costs, against just holding.',
+    asks: ['If I buy TCS after it falls 5% in a week and sell on a 3% bounce, does it work?', 'Which large companies do best with a golden cross?'],
   },
   {
     name: 'Learn how it works',
@@ -49,12 +49,12 @@ const GROUPS: Group[] = [
   },
 ];
 
-const groupsFor = (symbol: string, name: string): Group[] => [
-  { name: 'Look something up', about: 'Prices, returns and indicators, straight from the data.', asks: [`Current RSI and 50-day average for ${symbol}`, `How has ${symbol} done over the last year?`] },
+const groupsFor = (name: string, indian: boolean): Group[] => [
+  { name: 'Look something up', about: 'Prices, ratios and past returns, straight from the data.', asks: [`How has ${name} done over the last year?`, indian ? `Is ${name} doing better than the Nifty?` : `How far is ${name} from its year high?`] },
   {
     name: 'Test a rule on it',
-    about: 'It runs on years of real prices, against just holding the share.',
-    asks: [`Backtest: buy ${symbol} when RSI crosses below 30, sell when it crosses 70`, `If I buy ${symbol} after it falls 5% in a week and sell on a 3% bounce, does it work?`],
+    about: 'On five years of real prices, after costs, against just holding.',
+    asks: [`Backtest: buy ${name} when its RSI falls below 30, sell when it rises above 70`, `If I buy ${name} after it falls 5% in a week and sell on a 3% bounce, does it work?`],
   },
   { name: 'Understand it', about: 'What the company does and what could go wrong.', asks: [`What does ${name} do, and how does it make money?`, `What are the main risks for ${name}?`] },
 ];
@@ -88,7 +88,7 @@ export function AskFromUrl() {
 
 /** Questions about shares, answered from the data. */
 export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symbol?: string; still?: boolean }) {
-  const { ready, user, signIn } = useAccount();
+  const { ready, user, settings, signIn, openEmails } = useAccount();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [early] = useState(() => typedEarly('question'));
   const [text, setText] = useState(early?.text ?? '');
@@ -96,6 +96,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
   const [conversation, setConversation] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string[]>([]);
   const field = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const waiting = useRef<AbortController | null>(null);
@@ -103,9 +104,11 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
     if (early?.focus) takeCursor(field.current);
   }, [early]);
 
+  // The market table holds Indian shares only: HAL is Hindustan Aeronautics there, and Halliburton in New York.
+  const indian = !ticker || /\.(NS|BO)$/.test(ticker);
   const { market } = useMarket(Boolean(symbol));
-  const share = market?.by.get(symbol);
-  const name = symbol ? (share?.name ?? shareName(symbol)) : '';
+  const share = indian ? market?.by.get(symbol) : undefined;
+  const name = !symbol ? '' : indian ? (share?.name ?? shareName(symbol)) : (market?.others.find(other => other.ticker === ticker)?.name ?? symbol);
   useLayoutEffect(() => (share ? paintPage(hueOf(share)) : undefined), [share]);
 
   // ── The kept chats of someone who is signed in ──────────────────────────
@@ -202,10 +205,19 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
       const response = await fetch(`${API}/strategies`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-        body: JSON.stringify({ name: 'Ask-AI strategy alert', nl_text: asked || 'Ask-AI strategy', strategy_json: rule, quality: alert?.quality, enabled: true }),
+        body: JSON.stringify({ name: (asked || 'My rule').slice(0, 80), nl_text: asked || 'My rule', strategy_json: rule, quality: alert?.quality, enabled: true }),
       });
       const result = await response.json().catch(() => ({}));
-      say(response.ok ? 'Saved. You get an email on days this rule fires.' : typeof result.detail === 'string' ? result.detail : 'It could not be saved. Try again.');
+      if (!response.ok) {
+        say(typeof result.detail === 'string' ? result.detail : 'It could not be saved. Try again.');
+        return;
+      }
+      setSaved(ids => [...ids, answer.id]);
+      if (settings && !settings.daily_stock_email_enabled) {
+        // Rules travel with the evening email, so without it this one would stay silent.
+        say('Saved. Turn on the evening email too, or it cannot reach you.');
+        openEmails();
+      } else say('Saved. You get an email on days when it fires.');
     } catch {
       say('It could not be saved. Try again.');
     } finally {
@@ -252,7 +264,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
             <article key={turn.id} className="turn">
               {turn.question && <h2>{turn.question}</h2>}
               {turn.answers.map(answer => (
-                <Reply key={answer.id} answer={answer} busy={busy} saving={saving === answer.id} onAsk={ask} onSave={() => void saveRule(answer)} />
+                <Reply key={answer.id} answer={answer} busy={busy} rule={saved.includes(answer.id) ? 'saved' : saving === answer.id ? 'saving' : 'new'} onAsk={ask} onSave={() => void saveRule(answer)} />
               ))}
               {busy && i === turns.length - 1 && <Thinking />}
             </article>
@@ -277,7 +289,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
             rows={1}
             maxLength={2000}
             enterKeyHint="send"
-            placeholder={live ? 'Ask a follow-up' : symbol ? `Is ${name} trading near its year high?` : 'Does buying after a big fall work?'}
+            placeholder={live ? 'Ask a follow-up' : symbol ? 'Is it near its year high?' : 'Does buying the dip work?'}
             value={text}
             data-still={still}
             onChange={event => setText(event.target.value)}
@@ -335,7 +347,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
               </div>
             )}
             <div className="ls">
-              {(symbol ? groupsFor(symbol, name) : GROUPS).map(group => (
+              {(symbol ? groupsFor(name, indian) : GROUPS).map(group => (
                 <div key={group.name}>
                   <div>
                     <h2>{group.name}</h2>
@@ -385,7 +397,7 @@ export function Ask({ ticker = '', symbol = '', still }: { ticker?: string; symb
   );
 }
 
-function Reply({ answer, busy, saving, onAsk, onSave }: { answer: ChatMessage; busy: boolean; saving: boolean; onAsk: (question: string) => void; onSave: () => void }) {
+function Reply({ answer, busy, rule, onAsk, onSave }: { answer: ChatMessage; busy: boolean; rule: RuleState; onAsk: (question: string) => void; onSave: () => void }) {
   if (answer.error) {
     return (
       <div className="words" role="alert">
@@ -401,14 +413,14 @@ function Reply({ answer, busy, saving, onAsk, onSave }: { answer: ChatMessage; b
   const { data, thoughtMs } = answer;
   const next = data?.suggestions?.slice(0, 4) ?? [];
   const copy = () =>
-    navigator.clipboard.writeText(answer.content).then(
+    navigator.clipboard.writeText(plainWords(answer.content)).then(
       () => say('Copied.'),
       () => say('Your browser did not allow copying.'),
     );
   return (
     <div aria-live="polite">
       <Words text={answer.content} onAsk={onAsk} />
-      {data && <Results data={data} saving={saving} onSave={onSave} />}
+      {data && <Results data={data} rule={rule} onSave={onSave} />}
       <p className="after">
         {thoughtMs !== undefined && <span>Answered in {seconds(thoughtMs)}</span>}
         <button type="button" className="lk" onClick={copy}>
@@ -436,7 +448,7 @@ function Thinking() {
     const timer = window.setInterval(() => setMs(performance.now() - from), 500);
     return () => window.clearInterval(timer);
   }, []);
-  const doing = ms < 2000 ? 'Reading your question' : ms < 6000 ? 'Getting the prices' : ms < 15000 ? 'Working out the numbers' : 'Still working. A scan of the whole market takes up to 30 seconds';
+  const doing = ms < 2000 ? 'Reading your question' : ms < 6000 ? 'Getting the prices' : ms < 15000 ? 'Working out the numbers' : 'Still working. A rule on many shares takes up to 30 seconds';
   return (
     <p className="think" role="status">
       <i aria-hidden="true" />

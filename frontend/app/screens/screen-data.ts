@@ -360,10 +360,16 @@ export const LEGACY_SECTORS: Record<string, string> = {
 // ── API ────────────────────────────────────────────────────────────────────
 const BACKEND = '/api/backend';
 
+/** What a query worked out for groups of shares, such as an average for each sector. */
+export type SumTable = { columns: string[]; rows: (string | number | null)[][] };
+
 export type RunResult = {
   rows: ScreenMetricRow[];
+  /** How many shares fit, and whether the query stopped at its limit before all were found. */
+  count?: number;
+  more?: boolean;
   columns?: string[];
-  table?: { columns: string[]; rows: (string | number | null)[][] };
+  table?: SumTable | null;
   as_of?: string | null;
   universe?: number;
   error?: string;

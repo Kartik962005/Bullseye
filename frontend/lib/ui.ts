@@ -37,6 +37,15 @@ export const priceText = (v: number, currency = '₹') =>
     ? inr(v)
     : `${currency}${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+/**
+ * A price that the exchange takes in an order: whole steps, coarser for dearer
+ * shares. The evening email rounds the same way (order_price in the backend).
+ */
+export function orderPrice(price: number) {
+  const step = price < 1000 ? 0.05 : price < 5000 ? 0.1 : price < 10000 ? 0.5 : price < 20000 ? 1 : 5;
+  return Number((Math.round(price / step) * step).toFixed(2));
+}
+
 // ── Dates (all ISO days, read as UTC so they never shift) ───────────────────
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

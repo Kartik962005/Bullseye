@@ -7,12 +7,13 @@ import useSWRImmutable from 'swr/immutable';
 import { runSmartSearch, SECTOR_INFO } from '@/app/screens/screen-data';
 import { SearchIcon } from '@/components/site/Icons';
 import { Go } from '@/components/site/travel';
-import { COLUMN_OF, columnsFromSql, rowOfScreen, rowOfShare, type TableRow } from '@/lib/columns';
+import { COLUMN_OF, columnsFromSql, fitting, rowOfScreen, rowOfShare, type TableRow } from '@/lib/columns';
 import { takeCursor, typedEarly } from '@/lib/early';
 import { find, sortShares, TRY } from '@/lib/find';
 import { useMarket } from '@/lib/market-client';
 import { inr, longDay } from '@/lib/ui';
 import { SharesTable, type TableMemory } from './SharesTable';
+import { SumGrid } from './SumGrid';
 
 const MAIN = ['price', 'change', 'ret1m', 'ret1y', 'pe', 'pb', 'roe', 'dy', 'mcap'];
 /** The same sorting for phones, where the table has no headings to press. */
@@ -130,7 +131,7 @@ export function Stocks({ first, shares, asOf, q = '', sql = '', still }: Props &
             autoComplete="off"
             spellCheck={false}
             enterKeyHint="search"
-            placeholder="A name, or say what you want"
+            placeholder="Name, sector or rule"
             value={text}
             onChange={event => type(event.target.value)}
             data-still={still}
@@ -240,13 +241,20 @@ function Answered({ asked, answer }: { asked: Asked; answer: { data?: Awaited<Re
       </div>
     );
   }
-  const { explanation, summary, caveat, answer: said, generated_sql: sql, columns, as_of: day } = data!;
+  const { explanation, summary, caveat, answer: said, generated_sql: sql, columns, table, more, as_of: day } = data!;
   return (
     <>
-      {rows.length > 0 || !said ? (
+      {table ? (
+        <>
+          <div className="lh">
+            <h2 aria-live="polite">{table.columns[0] === 'sector' ? 'By sector' : 'The numbers'}</h2>
+          </div>
+          <SumGrid table={table} />
+        </>
+      ) : rows.length > 0 || !said ? (
         <SharesTable
           key={asked.prompt}
-          title={rows.length ? `${inr(rows.length, 0)} ${rows.length === 1 ? 'share fits' : 'shares fit'}` : 'No share fits every rule right now'}
+          title={fitting(rows.length, more)}
           rows={rows}
           columns={columnsFromSql(columns)}
           empty={<p>{explanation ?? 'Try a looser rule.'}</p>}
@@ -255,7 +263,7 @@ function Answered({ asked, answer }: { asked: Asked; answer: { data?: Awaited<Re
       ) : (
         <p className="none">{said}</p>
       )}
-      {rows.length > 0 && [...new Set([explanation, summary, caveat])].filter(Boolean).map(line => <p className="note" key={line}>{line}</p>)}
+      {(rows.length > 0 || table) && [...new Set([explanation, summary, caveat])].filter(Boolean).map(line => <p className="note" key={line}>{line}</p>)}
       <p className="note">
         {day ? `Prices and ratios are from the close of ${longDay(day)}. ` : ''}
         {sql && asked.mode === 'auto' && (

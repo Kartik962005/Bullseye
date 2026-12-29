@@ -6,6 +6,7 @@ import { sessionContext } from '@/lib/daily-picks';
 import { huesFor } from '@/lib/hues';
 import { shareName } from '@/lib/share-names';
 import { HERO_SESSIONS, type Call, type Tonight } from '@/lib/tonight';
+import { orderPrice } from '@/lib/ui';
 import { fromBackend, isBuilding } from './backend';
 
 type Bar = { date: string; close: number | null };
@@ -46,9 +47,9 @@ function toCall(pick: Pick & { sector?: string | null }, series: Series, hue: Ca
     side: pick.direction,
     close,
     chance: Number(((forecast.p_call ?? pick.confidence) * 100).toFixed(1)),
-    sellAt: sell ? (plan?.skip_below ?? null) : null,
-    stop: plan?.stop_price ?? forecast.stop_price ?? close * (sell ? 1 + stopPct : 1 - stopPct),
-    target: plan?.target_price ?? null,
+    sellAt: sell && plan ? orderPrice(plan.skip_below) : null,
+    stop: orderPrice(plan?.stop_price ?? forecast.stop_price ?? close * (sell ? 1 + stopPct : 1 - stopPct)),
+    target: plan?.target_price ? orderPrice(plan.target_price) : null,
     stopPct,
     targetPct: plan?.target_pct ?? null,
     skipGap: plan?.skip_gap ?? null,

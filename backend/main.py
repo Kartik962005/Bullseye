@@ -972,13 +972,13 @@ async def get_unsubscribe(request: Request, token: str):
         # No account details on this page: anyone holding the link can open it.
         return HTMLResponse(status_page_html(
             title="You're unsubscribed",
-            body="Bullseye won't send you daily stock emails any more. You can turn them back on any time from Daily alerts.",
+            body="The evening email is off, and so are the emails for rules you saved. You can switch them back on at any time under Email.",
         ))
     except ValueError:
         return HTMLResponse(
             status_page_html(
                 title="This link has expired",
-                body="It may have been used already, or alerts were turned back on since. Manage your emails from Daily alerts on Bullseye.",
+                body="It may have been used already, or the email was switched on again since. You can turn it off at any time under Email.",
                 ok=False,
             ),
             status_code=400,

@@ -1,34 +1,43 @@
-export type Summary = {
-  total_trades: number;
-  wins: number;
-  losses: number;
-  win_rate: number;
-  total_return_pct: number;
-  avg_return_per_trade_pct: number;
-  profit_factor?: number;
-  max_drawdown_pct?: number;
+import type { ScreenMetricRow, SumTable } from '@/app/screens/screen-data';
+
+/** What a tested rule says about itself. */
+export type RuleSaid = {
+  /** The rule as one sentence. */
+  rule?: string | null;
+  /** True when the question gave no way out and one was added. */
+  assumed_exit?: boolean;
+  /** When its trades are made and what they cost, in words. */
+  how?: string;
+  from?: string | null;
+  to?: string | null;
 };
 
 export type Trade = {
   buy_date: string;
-  sell_date: string;
   buy_price: number;
-  sell_price: number;
   holding_days: number;
   return_pct: number;
-  result: string;
+  sell_date?: string;
+  sell_price?: number;
+  /** Of a trade that is still open. */
+  current_price?: number;
 };
 
-export type Backtest = {
-  buy_expr?: string;
-  sell_expr?: string;
-  mode?: string;
-  current_signal?: string;
-  summary?: Summary | null;
+export type Backtest = RuleSaid & {
+  /** The company's name. */
+  name?: string;
+  summary?: {
+    total_trades: number;
+    wins: number;
+    win_rate: number;
+    total_return_pct: number;
+    avg_return_per_trade_pct: number;
+    max_drawdown_pct?: number;
+  } | null;
   trades?: Trade[];
+  open_trade?: Trade | null;
+  current_signal?: string;
   buy_and_hold_return_pct?: number;
-  alpha_vs_buy_hold_pct?: number;
-  warning?: string;
 };
 
 export type ScanRow = {
@@ -36,15 +45,15 @@ export type ScanRow = {
   symbol?: string;
   name?: string;
   total_trades: number;
+  wins?: number;
   win_rate: number;
   total_return_pct: number;
   buy_hold_pct: number;
-  alpha_pct: number;
 };
 
-export type Scan = {
-  buy_expr?: string;
-  sell_expr?: string;
+export type Scan = RuleSaid & {
+  /** Which shares: "the 150 largest NSE companies". */
+  shares?: string;
   scanned: number;
   universe?: number;
   partial?: boolean;
@@ -52,11 +61,16 @@ export type Scan = {
   profitable: number;
   beat_buy_hold: number;
   avg_total_return_pct: number;
+  avg_buy_hold_pct?: number;
+  total_trades?: number;
+  win_rate?: number;
+  /** The best ones first. */
   rows: ScanRow[];
 };
 
 export type MoversScan = {
   session_date: string | null;
+  window?: 'day' | 'week' | 'month';
   direction: string;
   coverage: number;
   universe: number;
@@ -64,18 +78,15 @@ export type MoversScan = {
   rows: Array<{ ticker: string; symbol?: string; name?: string; date: string; close: number; change_pct: number }>;
 };
 
+/** Shares that fit a question, the first of them as rows, or a table such as an average for each sector. */
 export type ScreenerResult = {
-  rows: Array<{
-    stock?: { symbol?: string; ticker?: string; name?: string };
-    marketCapCr?: number | null;
-    pe?: number | null;
-    roe?: number | null;
-    debtToEquity?: number | null;
-    revenueGrowth3Yr?: number | null;
-    technical?: { return1yPct?: number | null };
-  }>;
-  matchedRules?: string[];
-  source?: string;
+  rows: ScreenMetricRow[];
+  count?: number;
+  more?: boolean;
+  columns?: string[];
+  table?: SumTable | null;
+  sql?: string | null;
+  explanation?: string;
 };
 
 export type AskAiResponse = {
@@ -94,7 +105,7 @@ export type AskAiResponse = {
   strategy_alert?: {
     alertable?: boolean;
     quality?: { alertable?: boolean; reason?: string };
-    stats?: Record<string, number>;
+    rule?: string | null;
     disclaimer?: string;
   };
   disclaimer?: string;

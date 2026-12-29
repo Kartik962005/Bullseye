@@ -1,8 +1,8 @@
-import type { ScreenMetricRow } from '@/app/screens/screen-data';
+import { SECTOR_INFO, type ScreenMetricRow } from '@/app/screens/screen-data';
 import { hueForSector, type HueName } from './hues';
 import { hueOf, sharePath, type Share } from './market';
 import { shareName } from './share-names';
-import { inr, pct } from './ui';
+import { crore, inr, pct } from './ui';
 
 // The columns a table of shares can show, and the rows that fill them. Rows come
 // from the market table in the browser or from the server's screener.
@@ -91,6 +91,33 @@ export function columnsFromSql(names: string[] | undefined) {
   const out = [...new Set(['price', ...ids])];
   for (const id of ['pe', 'ret1y', 'mcap']) if (out.length < 5 && !out.includes(id)) out.push(id);
   return out.slice(0, 8);
+}
+
+/** What a list is called: "17 shares fit", "The top 5" when only five were asked for, or the first 50 when more fit. */
+export const fitting = (count: number, more?: boolean) =>
+  !count ? 'No share fits every rule right now' : more ? (count < 50 ? `The top ${count}` : `The first ${count} shares that fit`) : `${inr(count, 0)} ${count === 1 ? 'share fits' : 'shares fit'}`;
+
+// ── A table that a query worked out, such as "avg_trailing_pe" for each sector ──
+const WORKED_OUT: Record<string, string> = { avg: 'average', average: 'average', mean: 'average', median: 'middle value', max: 'highest', min: 'lowest', sum: 'together', total: 'together' };
+const SAID_SHORT: Record<string, string> = {
+  pe: 'pe', pe_ratio: 'pe', pb: 'pb', pb_ratio: 'pb', debt: 'de', mcap: 'mcap', mcap_cr: 'mcap', market_value: 'mcap', market_value_cr: 'mcap', rsi: 'rsi', yield: 'dy',
+  change: 'change', return_1w: 'ret1w', return_1m: 'ret1m', return_3m: 'ret3m', return_6m: 'ret6m', return_1y: 'ret1y', one_year_return: 'ret1y', sales_growth: 'revg', net_margin: 'npm',
+};
+const COUNTED = /^(?:(?:num|number|no|n|total)_(?:of_)?)?(?:stocks?|shares?|compan(?:y|ies)|count|n)(?:_count)?$/;
+
+export type SumColumn = { name: string; signed?: boolean; print: (value: string | number | null) => string };
+/** The heading of such a column in words, and how its values are written. */
+export function sumColumn(column: string): SumColumn {
+  const key = column.toLowerCase();
+  const put = (name: string, number: (value: number) => string, signed?: boolean): SumColumn => ({ name, signed, print: value => (value === null ? '' : typeof value === 'number' ? number(value) : (SECTOR_INFO[value]?.label ?? value)) });
+  if (COUNTED.test(key)) return put('Shares', v => inr(v, 0));
+  const [, before, middle, after] = key.match(/^(?:(avg|average|mean|median|max|min|sum|total)_)?(.+?)(?:_(avg|average|mean|median|max|min|sum|total))?$/)!;
+  const how = WORKED_OUT[before ?? after ?? ''];
+  const id = FROM_SQL[middle] ?? SAID_SHORT[middle];
+  const known = id ? COLUMNS[id] : undefined;
+  const words = known?.name ?? middle.replace(/_/g, ' ').replace(/\b(?:pct|percent)\b/g, '%').replace(/^./, first => first.toUpperCase());
+  const print = id === 'mcap' ? (v: number) => crore(middle === 'market_cap' ? v / 1e7 : v) : (known?.print ?? ((v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 2 })));
+  return put(how ? `${words}, ${how}` : words, print, known?.signed);
 }
 
 const csvCell = (value: unknown) => {

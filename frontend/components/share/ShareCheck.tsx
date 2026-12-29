@@ -3,7 +3,7 @@
 import useSWR from 'swr';
 
 import { fetcher } from '@/lib/api';
-import { priceText } from '@/lib/ui';
+import { orderPrice, priceText } from '@/lib/ui';
 
 /** The parts of the market server's analysis that this section shows. */
 type Analysis = {
@@ -43,6 +43,7 @@ export function ShareCheck({ ticker, currency }: { ticker: string; currency: str
   if (error || data?.error) return null;
 
   const trade = data ? tradeIn(data) : null;
+  const order = (price: number) => priceText(currency === '₹' ? orderPrice(price) : price, currency);
   const notes = [...new Set((data?.risk_notes ?? []).map(plain))].slice(0, 3);
   return (
     <section className="wrap rat chk">
@@ -63,15 +64,15 @@ export function ShareCheck({ ticker, currency }: { ticker: string; currency: str
         <dl className="nums">
           <div>
             <dt>{trade.buy ? 'Buy near' : 'Sell near'}</dt>
-            <dd>{priceText(trade.entry, currency)}</dd>
+            <dd>{order(trade.entry)}</dd>
           </div>
           <div>
             <dt>Stop</dt>
-            <dd>{priceText(trade.stop, currency)}</dd>
+            <dd>{order(trade.stop)}</dd>
           </div>
           <div>
             <dt>Target</dt>
-            <dd>{priceText(trade.target, currency)}</dd>
+            <dd>{order(trade.target)}</dd>
           </div>
           <div>
             <dt>Give it</dt>

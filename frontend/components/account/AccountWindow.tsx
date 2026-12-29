@@ -22,6 +22,7 @@ import {
   type RiskLevel,
 } from '@/lib/daily-picks';
 import { useAccount } from './Account';
+import { SavedRules } from './SavedRules';
 
 const clock = (time: string) => {
   const [h, m] = time.split(':').map(Number);
@@ -41,7 +42,7 @@ const LISTS: Array<{ value: Horizon; label: string }> = [
 const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong. Please try again.');
 const CONFIRM = 'DELETE';
 
-/** The evening email's settings, and below them the account itself. */
+/** The evening email's settings, below them the saved rules, and the account itself. */
 export default function AccountWindow({ onClose }: { onClose: () => void }) {
   const { user, settings: loaded, setSettings, signOut } = useAccount();
   const [step, setStep] = useState<'main' | 'consent' | 'delete' | 'deleted'>('main');
@@ -209,6 +210,7 @@ export default function AccountWindow({ onClose }: { onClose: () => void }) {
           </button>
         </>
       )}
+      {saved && userId && <SavedRules userId={userId} emails={on} />}
       <div className="acct">
         <p>
           Signed in as <b>{email || 'your account'}</b>
@@ -263,14 +265,14 @@ function DeleteStep({ email, done, onBack, onDeleted, onClose }: { email: string
   if (done)
     return (
       <Window title="Your account is deleted" onClose={onClose}>
-        <p>Your alerts, saved strategies, Ask AI history and email settings have been removed, and you have been signed out.</p>
+        <p>Your alerts, saved rules, Ask chats and email settings have been removed, and you have been signed out.</p>
       </Window>
     );
   return (
     <Window title="Delete your account?" onClose={onClose} busy={busy}>
       <p>
-        This permanently removes {email ? <b>{email}</b> : 'your account'} and everything saved with it: price alerts and their history, saved strategies and their
-        signals, Ask AI conversations, the evening email’s settings and the record of emails sent.
+        This permanently removes {email ? <b>{email}</b> : 'your account'} and everything saved with it: price alerts and their history, saved rules, Ask
+        chats, the evening email’s settings and the record of emails sent.
       </p>
       <p>It cannot be undone. You can sign up again later with the same email.</p>
       <form

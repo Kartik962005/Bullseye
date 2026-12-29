@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.core.supabase_client import supabase
-from app.services.strategy_engine import DISCLAIMER, StrategySpec, backtest_strategy, strategy_to_dict
+from app.services.strategy_engine import DISCLAIMER, StrategySpec, backtest_strategy, strategy_in_words, strategy_to_dict
 
 STRATEGY_TABLE = "user_strategies"
 SIGNAL_TABLE = "strategy_signals"
@@ -25,8 +25,17 @@ def _supabase_required():
 def _friendly_table_error(exc: Exception) -> ValueError:
     text = str(exc)
     if "user_strategies" in text or "strategy_signals" in text or "schema cache" in text or "does not exist" in text:
-        return ValueError("AI Strategy Alerts are not set up yet. Ask the owner to run database/supabase_strategy_alerts.sql in Supabase.")
+        # The table is missing: run database/supabase_strategy_alerts.sql in Supabase.
+        print(f"[Strategies] {text[:300]}")
+        return ValueError("Saved rules cannot be reached right now. Please try again later.")
     return ValueError(text)
+
+
+def _in_words(row: dict[str, Any]) -> str | None:
+    try:
+        return strategy_in_words(row.get("strategy_json") or {})
+    except Exception:
+        return None  # a rule from before the present form still has its name
 
 
 def list_strategies(user_id: str) -> list[dict[str, Any]]:
@@ -44,6 +53,7 @@ def list_strategies(user_id: str) -> list[dict[str, Any]]:
         raise _friendly_table_error(exc) from exc
     for row in rows:
         row["disclaimer"] = DISCLAIMER
+        row["rule"] = _in_words(row)
     return rows
 
 
@@ -58,14 +68,17 @@ def create_strategy(
 ) -> dict[str, Any]:
     sb = _supabase_required()
     existing = list_strategies(user["id"])
-    if len(existing) >= MAX_STRATEGIES_PER_USER:
-        raise ValueError(f"You can save up to {MAX_STRATEGIES_PER_USER} AI strategies.")
     clean_strategy = strategy_to_dict(strategy_json)
+    # Saved a second time, from an older chat say, a rule would come in two emails a day.
+    if (same := next((row for row in existing if row.get("strategy_json") == clean_strategy), None)) is not None:
+        return same if bool(same.get("enabled")) == bool(enabled) else update_strategy(user["id"], same["id"], {"enabled": enabled})
+    if len(existing) >= MAX_STRATEGIES_PER_USER:
+        raise ValueError(f"You can keep {MAX_STRATEGIES_PER_USER} rules at a time. Remove one in the Email window first.")
     quality = quality or backtest_strategy(clean_strategy).get("quality") or {}
     payload = {
         "id": str(uuid4()),
         "user_id": user["id"],
-        "name": (name or nl_text[:80] or "AI Strategy").strip(),
+        "name": (name or nl_text[:80] or "My rule").strip(),
         "nl_text": nl_text.strip(),
         "strategy_json": clean_strategy,
         "quality": {**quality, "disclaimer": DISCLAIMER},

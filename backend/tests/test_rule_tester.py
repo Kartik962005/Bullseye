@@ -11,7 +11,7 @@ from app.strategies import rule_reader
 from app.strategies.expression_guard import ALLOWED_COLUMNS, ExpressionValidationError, validate_expression
 from app.strategies.rule_columns import columns_used, with_columns
 from app.strategies.rule_reader import NoRule, changed_rule, read_rule, rule_of
-from app.strategies.rule_test import costs_of, days_when, follow, known_at_the_open, run_rule
+from app.strategies.rule_test import costs_of, days_when, follow, how_it_trades, known_at_the_open, run_rule
 from app.strategies.rule_words import rule_in_words, words_of
 
 
@@ -125,6 +125,22 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(empty, [])
         bars = with_columns(bars, {"rsi", "RSI_2"})
         self.assertTrue(days_when("(df['rsi'] > 0) & (df['RSI_2'] >= 0) & (df['close'].ewm(span=100).mean() > 0)", bars).tail(20).all())
+
+
+class HowItTradesTests(unittest.TestCase):
+    def test_says_when_its_trades_are_made(self):
+        at_the_close, that_morning = "df['close'] < 10", "df['open'] < df['prev_close']"
+        next_morning = "What a day's close shows is traded at the next morning's opening price."
+        for rule, cost, said in (
+            ({"buy_expr": at_the_close, "sell_expr": at_the_close}, 0.25, f"{next_morning} 0.25% is taken off each trade for costs."),
+            ({"buy_expr": at_the_close, "hold_days": 0}, 0.1, "It buys at the next morning's opening price. 0.1% is taken off each trade for costs."),
+            ({"buy_expr": that_morning, "hold_days": 5}, 0, "It buys at the opening price of that same day."),
+            ({"buy_expr": that_morning, "sell_expr": at_the_close}, 0, "It buys at the opening price of that same day, and sells at the opening price after the close that says so."),
+            ({"buy_expr": at_the_close, "stop_pct": 8}, 0, f"{next_morning} A stop-loss sells during the day, or at the opening price if the share opens beyond it."),
+            ({"buy_expr": at_the_close, "stop_pct": 8, "take_profit_pct": 20}, 0, f"{next_morning} A stop-loss or a profit target sells during the day, or at the opening price if the share opens beyond it."),
+        ):  # fmt: skip
+            with self.subTest(rule):
+                self.assertEqual(how_it_trades(rule, cost), said)
 
 
 class ReaderTests(unittest.TestCase):

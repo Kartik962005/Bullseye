@@ -77,6 +77,22 @@ def known_at_the_open(expression: str) -> bool:
     )
 
 
+def how_it_trades(rule: dict[str, Any], cost_pct: float = 0.0) -> str:
+    """When the trades of a rule are made and what they cost, in words for its result."""
+    sell, ends = rule.get("sell_expr"), [name for name, key in (("stop-loss", "stop_pct"), ("profit target", "take_profit_pct")) if rule.get(key)]
+    if known_at_the_open(rule["buy_expr"]):
+        said = ["It buys at the opening price of that same day" + (", and sells at the opening price after the close that says so." if sell and not known_at_the_open(sell) else ".")]
+    elif rule.get("hold_days") == 0:
+        said = ["It buys at the next morning's opening price."]
+    else:
+        said = ["What a day's close shows is traded at the next morning's opening price."]
+    if ends:
+        said.append(f"A {' or a '.join(ends)} sells during the day, or at the opening price if the share opens beyond it.")
+    if cost_pct:
+        said.append(f"{cost_pct:g}% is taken off each trade for costs.")
+    return " ".join(said)
+
+
 def follow(df: pd.DataFrame, rule: dict[str, Any], start: int = 0) -> list[Trade]:
     """The trades the rule would have made from row `start` on, one at a time. The last may still be open.
 

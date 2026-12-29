@@ -1,4 +1,4 @@
-"""Run AI Strategy Alerts off-server after stock_snapshot is refreshed.
+"""Check the rules people saved, once stock_snapshot is refreshed, and mail what fits.
 
 This script is intended for GitHub Actions, not Render. It reads enabled
 strategies and today's stock_snapshot rows from Supabase, writes deduped
@@ -13,10 +13,12 @@ import argparse
 import logging
 import os
 import sys
+import textwrap
 from datetime import date, datetime, time, timezone
 from html import escape
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 from supabase import create_client
@@ -25,10 +27,12 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.services import email_theme as theme  # noqa: E402
 from app.services.alert_service import _send_email  # noqa: E402
+from app.services.daily_signal_engine.email_generation import order_price  # noqa: E402
 from app.services.daily_signal_engine.market_calendar import IST, last_closed_session, next_trading_day  # noqa: E402
 from app.services.stock_snapshot_service import FULL_SESSION_SHARE, has_close_of  # noqa: E402
-from app.services.strategy_engine import DISCLAIMER, entry_plan, evaluate_snapshot_row, today_signal_date  # noqa: E402
+from app.services.strategy_engine import DISCLAIMER, entry_plan, evaluate_snapshot_row, strategy_in_words, today_signal_date  # noqa: E402
 
 load_dotenv()
 
@@ -76,30 +80,53 @@ def _preference_by_user(sb) -> dict[str, dict[str, Any]]:
     return {str(row.get("user_id")): row for row in _load_all(sb, "notification_preferences")}
 
 
-def _email_html(strategy: dict[str, Any], signals: list[dict[str, Any]]) -> str:
-    items = []
-    for signal in signals:
-        plan = signal.get("entry_plan") or {}
-        items.append(
-            "<tr>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'><strong>{escape(str(signal.get('symbol') or signal.get('ticker')))}</strong></td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{escape(str(signal.get('ticker')))}</td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{plan.get('entry') or '-'}</td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{plan.get('stop') or '-'}</td>"
-            f"<td style='padding:8px;border-bottom:1px solid #e2e8f0'>{plan.get('target') or '-'}</td>"
-            "</tr>"
+def _rule_email(strategy: dict[str, Any], signals: list[dict[str, Any]], names: dict[str, str], found: int, session: date) -> tuple[str, str, str]:
+    """Subject, text and HTML of the email for one saved rule, in the look of the daily calls."""
+    many = f"{found} share{'' if found == 1 else 's'} fit{'s' if found == 1 else ''} your rule"
+    name = " ".join(str(strategy.get("name") or "").split())
+    try:
+        rule = strategy_in_words(strategy.get("strategy_json") or {})
+    except Exception:
+        rule = name
+    plans = [signal.get("entry_plan") or {} for signal in signals]
+    # A stop or a target is named only when the rule has one.
+    parts = [(label, key) for label, key in (("Close", "entry"), ("Stop", "stop"), ("Target", "target")) if any(plan.get(key) for plan in plans)]
+    closes = f"These are the closing prices of {session:%a %d %b}, for the next morning's open."
+    if len(parts) > 1:
+        closes += " A stop or a target counts from the price you get, so work it out again from there."
+    shown = "" if found <= len(signals) else f"The {len(signals)} largest companies among them are listed."
+
+    def price(plan: dict[str, Any], key: str) -> str:
+        value = _safe_num(plan.get(key))
+        return "-" if value is None else f"\u20b9{value if key == 'entry' else order_price(value):,.2f}"
+
+    rows, lines = [], []
+    for signal, plan in zip(signals, plans):
+        ticker, symbol = str(signal.get("ticker") or ""), str(signal.get("symbol") or signal.get("ticker") or "")
+        share = names.get(ticker) or symbol
+        # The prices stand under the name: beside it, four columns are wider than a phone.
+        rows.append(
+            f"<tr><td style='padding:12px 0;border-top:1px solid {theme.LINE};font-family:{theme.FONT};font-size:14px;line-height:1.6;color:{theme.MUTED}'>"
+            f"<a href='{theme.SITE_URL}/stock/{quote(ticker)}' style='font-size:16px;font-weight:600;color:{theme.INK};text-decoration:underline'>{escape(share)}</a><br>"
+            + " ".join(f"<span style='display:inline-block;margin-right:14px;white-space:nowrap'>{label} <span style='color:{theme.INK}'>{price(plan, key)}</span></span>" for label, key in parts)
+            + "</td></tr>"
         )
-    rows = "".join(items)
-    return (
-        "<div style='font-family:Inter,Arial,sans-serif;color:#0f172a'>"
-        f"<h2>Your educational strategy signals: {escape(str(strategy.get('name') or 'AI Strategy'))}</h2>"
-        "<p>Signals computed after close, for the next morning's open.</p>"
-        "<table style='border-collapse:collapse;width:100%;font-size:14px'>"
-        "<thead><tr><th align='left'>Symbol</th><th align='left'>Ticker</th><th align='left'>Entry</th><th align='left'>Stop</th><th align='left'>Target</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table>"
-        f"<p style='margin-top:16px;color:#64748b;font-size:12px'>{escape(DISCLAIMER)}</p>"
-        "</div>"
+        lines.append(f"{share} ({symbol}): " + ", ".join(f"{label.lower()} {price(plan, key)}" for label, key in parts))
+    note = f"margin:0 0 16px;font-family:{theme.FONT};font-size:14px;line-height:1.6;color:{theme.MUTED}"
+    guide = " ".join(part for part in (closes, shown) if part)
+    body = f"<p style='{note}'>{escape(guide)}</p><table role='presentation' width='100%' style='border-collapse:collapse'>{''.join(rows)}</table>"
+    html = theme.email_shell(
+        preheader=", ".join(names.get(str(signal.get("ticker"))) or str(signal.get("symbol")) for signal in signals[:4]) + (" and more" if found > 4 else ""),
+        eyebrow=f"Your rule \u00b7 {next_trading_day(session):%a %d %b}",
+        title=many,
+        subtitle=rule,
+        body=body,
+        footer=theme.footer_html(DISCLAIMER, [("Remove this rule or turn emails off", f"{theme.SITE_URL}/?alerts=1")]),
     )
+    text = "\n".join([many, rule, "", guide, "", *lines, "", DISCLAIMER, f"Remove this rule or turn emails off: {theme.SITE_URL}/?alerts=1"])
+    # The rule's own name tells two rules of one evening apart.
+    short = textwrap.shorten(name, 72, placeholder="\u2026")
+    return f"{many}: {short}" if short else f"{many} on {session:%a %d %b}", text, html
 
 
 def _save_signals(sb, strategy: dict[str, Any], rows: list[dict[str, Any]], *, dry_run: bool) -> list[dict[str, Any]]:
@@ -127,20 +154,13 @@ def _save_signals(sb, strategy: dict[str, Any], rows: list[dict[str, Any]], *, d
     return signals
 
 
-def _email_signals(strategy: dict[str, Any], signals: list[dict[str, Any]], email: str, session: date) -> bool:
+def _email_signals(strategy: dict[str, Any], signals: list[dict[str, Any]], names: dict[str, str], found: int, email: str, session: date) -> bool:
     """True once the email is out."""
     if not os.getenv("RESEND_API_KEY"):
         print("[StrategyAlerts] RESEND_API_KEY is not set: no email sent")
         return False
-    subject = f"Bullseye AI Strategy Signals: {strategy.get('name') or 'Daily Alert'}"
-    text = "\n".join([f"{s.get('symbol') or s.get('ticker')}: {s.get('entry_plan')}" for s in signals])
-    result = _send_email(
-        email,
-        subject,
-        text + "\n\n" + DISCLAIMER,
-        html=_email_html(strategy, signals),
-        idempotency_key=f"strategy-{strategy['id']}-{session}",
-    )
+    subject, text, html = _rule_email(strategy, signals, names, found, session)
+    result = _send_email(email, subject, text, html=html, idempotency_key=f"strategy-{strategy['id']}-{session}")
     if result.get("status") != "sent":
         print("[StrategyAlerts] an email was not sent; the next run tries again (Resend's own log says why)")
     return result.get("status") == "sent"
@@ -185,7 +205,7 @@ def run(*, dry_run: bool = False, max_triggers: int = MAX_TRIGGERS, now: datetim
                     candidates.append(row)
             except Exception:
                 continue
-        candidates.sort(key=_trigger_score, reverse=True)
+        candidates.sort(key=lambda row: _safe_num(row.get("market_cap_cr")) or 0, reverse=True)
         signals = _save_signals(sb, strategy, candidates[:max(1, max_triggers)], dry_run=dry_run)
         result["signals"] += len(signals)
 
@@ -196,7 +216,8 @@ def run(*, dry_run: bool = False, max_triggers: int = MAX_TRIGGERS, now: datetim
                 print(f"[StrategyAlerts] would send one email with {len(signals)} signals")
             continue
         if signals and email:
-            if not _email_signals(strategy, signals, email, session):
+            names = {str(row.get("ticker")): str(row.get("name") or row.get("symbol")) for row in candidates}
+            if not _email_signals(strategy, signals, names, len(candidates), email, session):
                 continue  # still due
             result["emails"] += 1
         try:

@@ -290,14 +290,35 @@ _TERM_DASH = re.compile(r"^([ \t]*(?:[-*•][ \t]+|\d+[.)][ \t]+)?\*\*[^*\n]+\*\
 _SIGNS = (("≈", "about"), ("≥", "at least"), ("≤", "at most"))
 
 
+_FORMULA = re.compile(r"\\\[(.*?)\\\]|\$\$(.*?)\$\$|\\\((.*?)\\\)|\$([^$\n]*\\[a-zA-Z][^$\n]*)\$", re.DOTALL)
+_FRACTION = re.compile(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_MATHS = {"times": "×", "cdot": "×", "div": "÷", "approx": "≈", "geq": "≥", "ge": "≥", "leq": "≤", "le": "≤", "pm": "±", "sum": "sum of", "rightarrow": "→", "to": "→"}
+
+
+def _in_plain_maths(found: re.Match) -> str:
+    text, before = next(part for part in found.groups() if part is not None), None
+    side = lambda part: f"({part.strip()})" if re.search(r"\s[-+−–×÷]\s", part.strip()) else part.strip()  # noqa: E731
+    while text != before:
+        before = text
+        text = re.sub(r"\\(?:text|mathrm|mathbf|mathit|operatorname)\s*\{([^{}]*)\}", r"\1", text)
+        text = _FRACTION.sub(lambda m: f"{side(m[1])} ÷ {side(m[2])}", text)
+        text = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"√(\1)", text)
+    text = re.sub(r"\\([%$#&_{}])", r"\1", re.sub(r"\\(?:left|right|displaystyle|[,;:! ]|quad|qquad)", " ", text))
+    text = re.sub(r"\\([a-zA-Z]+)", lambda m: f" {_MATHS.get(m[1], m[1])} ", text)
+    return re.sub(r"\s+", " ", re.sub(r"[_^]\{([^{}]*)\}", r" \1", text)).strip()
+
+
 def plain_dashes(text: str) -> str:
-    """Swap the em dashes and signs models love for plain words in user-facing prose.
+    """Swap the em dashes, signs and formulas models love for plain words in user-facing prose.
 
     A spaced or unspaced em dash becomes ", ", and so does a spaced en dash used
     as a dash. Number ranges written with an unspaced en dash are left alone.
     """
     if not text:
         return text
+    # Hyphens and spaces that never break leave ragged lines on a phone, and the thin ones hardly show.
+    text = re.sub(r"[\u00a0\u2000-\u200a\u202f\u205f]", " ", re.sub(r"[\u200b\u2060\ufeff]", "", text)).replace("\u2011", "-")
+    text = _FORMULA.sub(_in_plain_maths, text)
     text = re.sub(r"(?<=\|)[ \t]*[—–-][ \t]*(?=\|)", "  ", text)  # An empty cell of a table.
     text = _TERM_DASH.sub(r"\1: ", text)
     text = _EM_DASH.sub(", ", text)
@@ -309,9 +330,7 @@ def plain_dashes(text: str) -> str:
         text = re.sub(rf"(^|[(\[\n])?[ \t]*{sign}[ \t]*", lambda m: f"{m.group(1)}{words} " if m.group(1) is not None else f" {words} ", text)
     text = re.sub(r"\babout about\b", "about", re.sub(r"(?<![~\w])~(?=[₹$\d])", "about ", text))
     text = re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ", text)
-    # Hyphens and spaces that never break leave ragged lines on a phone.
-    text = re.sub(r"(\d)[\u00a0\u202f ]+%", r"\1%", text.replace("\u2011", "-"))
-    return text
+    return re.sub(r"(\d) +%", r"\1%", text)
 
 
 def chat(

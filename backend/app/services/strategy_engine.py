@@ -231,8 +231,8 @@ def as_rule(strategy_json: StrategySpec | dict[str, Any]) -> dict[str, Any]:
 
 
 def strategy_in_words(strategy_json: dict[str, Any]) -> str:
-    only = shares_in_words(strategy_json.get("universe") or {})
-    return f"{rule_in_words(as_rule(strategy_json))}{f' Only {only}.' if only else ''}"
+    shares = shares_in_words(strategy_to_dict(strategy_json)["universe"])
+    return f"{rule_in_words(as_rule(strategy_json))}{f' It looks at {shares}.' if shares else ''}"
 
 
 def backtest_strategy(strategy_input: StrategySpec | dict[str, Any], *, cap: int = 60, time_budget_sec: float = 18.0) -> dict[str, Any]:

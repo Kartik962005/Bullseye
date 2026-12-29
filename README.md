@@ -10,8 +10,8 @@ Three things it does:
 | Feature | What it is |
 | --- | --- |
 | **Daily signals** | After the close, a model ranks 200 large shares and publishes up to three that are likely to trail the market in the next session, each with a price to sell at, a stop and a target. Every call is graded after costs and shown on the record page. Emailed to subscribers at a time they choose. |
-| **Screener** | Plain English ("cheap profitable smallcaps with low debt") is translated to SQL by an LLM, validated, and executed against a precomputed snapshot of ~2,000 stocks. Raw SQL is also accepted. |
-| **Ask AI** | A research chat that routes each question to a real handler — backtest, cross-market scan, movers, screen, single-stock read — and falls back to conversation when none apply. |
+| **Screener** | Plain English ("cheap profitable smallcaps with low debt") is translated to SQL by an LLM, validated, and executed against a precomputed snapshot of ~2,700 stocks. Raw SQL is also accepted. |
+| **Ask AI** | A research chat that routes each question to a real handler — the test of a trading rule on one share or many, movers, a list of shares, one share's figures, a comparison of a few — and falls back to conversation when none apply. Numbers always come from the data and never from the language model. |
 
 > **Not investment advice.** Bullseye is not a SEBI-registered advisor. The
 > models are educational and backtests can be overfit. The measured edge is thin,
@@ -57,13 +57,25 @@ backend/
     daily_signal_engine/     the signal pipeline (see below)
     data_service.py          market data + the 4-layer price cache
     ask_ai_service.py        Ask AI intent router and handlers
+    share_finder.py          which company a question means: codes, names, everyday names
+    share_moves.py           "how did TCS do this year?", for one share or a few (spans.py: from which day)
+    share_lookup.py          a price on a day, an indicator, what a purchase is worth now
+    market_answer.py         opening hours, the market's day, the calls and their record
+    rule_chat.py             which trading rule a chat is about, and what the last message changes
+    rule_scan.py             one rule on many shares; scan_prices.py keeps the packed prices it reads
+    rule_report.py           what the test of a rule showed, in exact sentences
     intelligent_screener_service.py   natural language → validated SQL
     strategy_engine.py       safe strategy DSL (Pydantic-validated)
+    strategy_store.py        rules that people saved for an email
+    listed_companies.py      the companies on the exchange today: new ones, and new codes of old ones
     alert_service.py         per-user price/indicator alerts
     daily_trade_service.py   orchestrates runs, emails, outcome tracking
   app/strategies/
+    rule_reader.py           reads a trading rule out of a sentence
+    rule_columns.py          the columns a rule can read, from a share's daily prices
+    rule_test.py             follows a rule through past prices, as somebody could have traded it
+    rule_words.py            a rule in plain words
     expression_guard.py      allowlist validator for LLM-authored expressions
-    nlp_backtester.py        pandas expression backtester
   scripts/                   one-off jobs: snapshot build, ML training, backtests
   tests/                     unit tests (python -m unittest discover -s tests)
 
@@ -75,6 +87,16 @@ frontend/
 database/                    Supabase schema; run these in the SQL editor
 docs/                        design notes, deploy checklists, change history
 ```
+
+### How a trading rule is tested
+
+What a rule reads in a day's close is known only after the close, so the trade
+happens at the next session's open. A condition known at the open (a gap, a
+weekday) trades at that open. A stop that the share opens below is filled at the
+open and not at the stop. Every trade pays 0.25% in costs (0.1% within a day),
+the test covers five years, and the result stands next to simply holding the
+share over the same days. A part of a rule that cannot be tested is refused by
+name and never dropped in silence.
 
 ### The signal pipeline
 
@@ -185,7 +207,7 @@ An empty database gives an empty screener. In order:
 
 ```bash
 cd backend
-python scripts/build_snapshot.py    # builds stock_snapshot (~2,000 stocks)
+python scripts/build_snapshot.py    # builds stock_snapshot (~2,700 stocks)
 python scripts/ingest_history.py    # backfills price history into Storage
 ```
 
@@ -216,7 +238,7 @@ steps are at the top of that file.
 | `bullseye-keep-awake` | every 10 min, 06:30–01:20 | stop the free-tier host sleeping |
 | `bullseye-daily-tick` | every 10 min, 15:35–23:25, weekdays | grade the day, build the next calls, send due emails |
 
-The tick also puts the day's closing prices of all ~2,100 NSE shares in
+The tick also puts the day's closing prices of every NSE share in
 `stock_snapshot`, from 16:10 (`backend/app/services/closing_prices.py`).
 
 GitHub Actions (`.github/workflows/`) builds the full snapshot and backs up the rest.
@@ -235,6 +257,13 @@ exactly. A mismatch is the usual reason emails silently stop.
 `python scripts/build_snapshot.py --dry-run` says whether the snapshot is up to
 date; `--force` rebuilds it anyway. It never replaces newer closes with older
 ones, nor a company's figures with nothing when Yahoo refuses to answer.
+
+The list of companies in `frontend/app/stocks.ts` ages, because companies list,
+rename themselves and leave every week. Each run therefore reads Yahoo's complete
+list of NSE shares and gives every company in it a row, also one that got a new
+code. A code that has stopped trading keeps its last row for a while and then
+drops off the site. In `stocks.ts`, `was` names a company's old code: links to it
+are forwarded.
 
 ## Deploying
 

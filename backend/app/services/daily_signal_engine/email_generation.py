@@ -424,13 +424,13 @@ def build_signal_email(
     )
     html = theme.email_shell(
         preheader=f"{count} {market} picks for {signal_date}, each with {detail}." if count else f"No {market} picks for {signal_date}.",
-        eyebrow=f"Daily picks · {signal_date}",
+        eyebrow=f"Daily calls · {pretty_date}",
         title=title,
         subtitle=f"{risk_level} risk · held {held}. {detail[0].upper()}{detail[1:]} for each, ranked by the model.",
         body=body,
         footer=theme.footer_html(
             "Model-generated research, not investment advice. Returns are not guaranteed, and past results don't predict future ones.",
-            [("Manage alerts", f"{theme.SITE_URL}/?alerts=1"), ("Unsubscribe", unsubscribe_url)],
+            [("Every call so far", f"{theme.SITE_URL}/record"), ("Change this email", f"{theme.SITE_URL}/?alerts=1"), ("Unsubscribe", unsubscribe_url)],
         ),
     )
 
@@ -541,8 +541,8 @@ def _scorecard(record: dict[str, Any] | None) -> tuple[str, str]:
                 "<tr>"
                 f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:11px;font-weight:700;color:{tone[0]}'>"
                 f"{escape(str(call.get('direction')))}</td>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.MONO};font-size:13px;color:{theme.INK}'>{escape(str(call.get('symbol')))}</td>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.MONO};font-size:13px;color:{theme.INK};text-align:right'>{moved}</td>"
+                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:13px;color:{theme.INK}'>{escape(str(call.get('symbol')))}</td>"
+                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:13px;color:{theme.INK};text-align:right'>{moved}</td>"
                 f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:12px;color:{theme.MUTED};text-align:right'>"
                 f"{escape(_plan_word(call))}</td>"
                 f"<td style='padding:5px 0;font-family:{theme.FONT};font-size:12px;font-weight:600;text-align:right;"
@@ -681,7 +681,7 @@ def build_daily_digest_email(
         footer=theme.footer_html(
             "Model-generated research, not investment advice. Bullseye is not registered with SEBI. "
             "Returns are not guaranteed, and past results don't predict future ones.",
-            [("See every call", f"{theme.SITE_URL}/?alerts=1"), ("Unsubscribe", unsubscribe_url)],
+            [("Every call so far", f"{theme.SITE_URL}/record"), ("Change this email", f"{theme.SITE_URL}/?alerts=1"), ("Unsubscribe", unsubscribe_url)],
         ),
     )
     text = (
