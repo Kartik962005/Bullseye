@@ -183,11 +183,11 @@ def _published_session(now: datetime | None = None) -> pd.Timestamp | None:
     return max(candidates) if candidates else None
 
 
-def had_no_session(day: date) -> bool:
+def had_no_session(day: date, now: datetime | None = None) -> bool:
     """True when prices fetched since that day's close end before it: an exchange
     holiday the calendar does not know. Sooner than two hours after the close,
     Yahoo may only be late with the bar."""
-    published = _published_session()
+    published = _published_session(now)
     return published is not None and published.date() < day and time.time() - _session_close_ts(day) >= 2 * 3600
 
 

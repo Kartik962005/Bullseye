@@ -58,7 +58,7 @@ class PriceFreshnessTests(unittest.TestCase):
             with mock.patch.object(_time, "time", return_value=now.timestamp()), \
                  mock.patch.dict(ds._observed_session, {"date": None, "ts": 0.0}), \
                  mock.patch.dict(snap._cache, {"rows": rows, "ts": now.timestamp() - 20}):
-                return ds._sessions_missing(pd.Timestamp(newest), now), ds.had_no_session(now.date())
+                return ds._sessions_missing(pd.Timestamp(newest), now), ds.had_no_session(now.date(), now)
 
         # 23 Dec 2026: last night's snapshot, read again at 16:00:20, knew nothing of that day.
         after_close = datetime(2026, 12, 23, 16, 0, 40, tzinfo=IST)
