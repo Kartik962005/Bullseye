@@ -196,7 +196,8 @@ function Reading({ signal }: { signal: Signal<Read> }) {
   );
 }
 
-/** The last screen: what the trade makes or loses at the price the dot stands at. */
+/** The last screen: what the trade could make or lose, at the price the dot stands at. "Could", since nobody knows
+ *  where the day will end: said as a fact, the result at the target was read as a forecast. */
 function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; hero: React.RefObject<HTMLElement | null> }) {
   const { price, quick } = useSignal(priced);
   const amount = useAmount();
@@ -210,7 +211,7 @@ function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; her
     call.target && near(goal) ? `The target ${sell ? 'buys' : 'sells'} ${act}` : near(call.stop) ? `The stop ${sell ? 'buys' : 'sells'} ${act}` : `You ${sell ? 'buy' : 'sell'} ${act}`;
   const worth = `worth ${rupees(trade.value)}, after costs`;
 
-  const spoken = `${inr(price)}, you ${made >= 0 ? 'make' : 'lose'} ${rupees(Math.abs(made))}`;
+  const spoken = `${inr(price)}, you could ${made >= 0 ? 'make' : 'lose'} ${rupees(Math.abs(made))}`;
   useEffect(() => {
     hero.current?.querySelector('.grip')?.setAttribute('aria-valuetext', spoken);
   }, [hero, spoken]);
@@ -218,7 +219,7 @@ function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; her
   return (
     <div className="msg">
       <h2 className="pl">
-        <Swap text={!trade.shares ? 'One share risks' : made >= 0 ? 'You make' : 'You lose'} />
+        <Swap text={!trade.shares ? 'One share risks' : made >= 0 ? 'You could make' : 'You could lose'} />
         <Num value={rupees(trade.shares ? Math.abs(made) : trade.perShare)} quick={quick} />
       </h2>
       <div className="side">

@@ -397,7 +397,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 }
 /* Short phones: less text, so the chart keeps its room. Measured on the pinned screen itself, because
    the height of the window changes when the browser's own bars slide away. */
-@container pin (max-width: 860px) and (max-height: 700px) { .acts { display: none } .side p { font-size: 16px; line-height: 1.42 } .pl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .26em } }
+@container pin (max-width: 860px) and (max-height: 700px) { .acts { display: none } .side p { font-size: 16px; line-height: 1.42 } .pl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .26em } .pl .ln { font-size: .74em } }
 @container pin (max-width: 559px) and (max-height: 619px) { .msg { top: 70px; gap: 12px } .msg :is(h1, h2) { font-size: clamp(26px, min((100vw - 40px) / 9.5, 6.2cqh), 62px) } .side p { font-size: 15px; line-height: 1.4 } .more { display: none } .amt { margin-top: 8px } }
 /* short windows: a phone held sideways */
 @media (max-height: 539px) { .msg:has(h1) .side p, .pt2, .more { display: none } }
