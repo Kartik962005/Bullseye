@@ -84,45 +84,58 @@ const nothingYet = (note: string | null): Tonight => {
   return { id: null, at: new Date().toISOString(), today, target: null, dataDate: null, model: null, calls: [], note, typical: null, record: null, tested: null, names: {}, nifty: null };
 };
 
+async function ask(fresh: boolean): Promise<Tonight> {
+  const { model_run: run, signals } = await fromBackend<{ model_run: PickRun | null; signals: Array<Pick & { sector?: string | null }> }>(
+    LIST,
+    fresh ? { cache: 'no-store' } : { next: { revalidate: 60 } },
+  );
+  const summary = run?.summary;
+  const dataDate = summary?.data_date ?? run?.run_date ?? null;
+  const picks = signals.filter(signal => signal.explanation_json?.forecast);
+  const hues = huesFor(picks.map(pick => pick.sector));
+  const [calls, nifty] = await Promise.all([
+    Promise.all(picks.map(async (pick, i) => toCall(pick, await closesOf(`${pick.symbol}.NS`, dataDate, pick.explanation_json!.forecast!.reference_close), hues[i]))),
+    picks.length ? null : closesOf('^NSEI', dataDate).catch(() => null),
+  ]);
+  const typical = summary?.typical_p_beat;
+  const record = (summary?.live_record as LiveRecord | null | undefined) ?? null;
+  return {
+    id: run?.id ?? null,
+    at: new Date().toISOString(),
+    today: sessionContext().today,
+    target: run?.target_date ?? null,
+    dataDate,
+    model: run?.model_version ?? null,
+    calls,
+    note: calls.length ? null : (summary?.withheld_reason ?? summary?.side_notes?.sell ?? summary?.side_notes?.buy ?? null),
+    typical: typeof typical === 'number' ? Math.round((1 - typical) * 100) : null,
+    record,
+    tested: (summary?.publish?.sell?.plan as PlanStats | null | undefined) ?? null,
+    names: namesIn(record),
+    nifty,
+  };
+}
+
+/** How long a build goes on asking. With its last try it stays under staticPageGenerationTimeout in next.config.ts. */
+const BUILD_ASKS_FOR = 120_000;
+
 /**
  * The calls for the next session with their charts. `fresh` skips the server's
- * cache. A failure throws, so a page that is already good stays up; only a build
- * gets an empty answer, which the browser then fills in.
+ * cache. A failure throws, so a page that is already good stays up. A build has no
+ * such page: what it writes stands on the site until the page is made again. The
+ * backend is small and may be busy or just starting, so the build asks again for two
+ * minutes, and only then takes an empty answer, which the browser fills in.
  */
 export async function getTonight({ fresh = false } = {}): Promise<Tonight> {
-  try {
-    const { model_run: run, signals } = await fromBackend<{ model_run: PickRun | null; signals: Array<Pick & { sector?: string | null }> }>(
-      LIST,
-      fresh ? { cache: 'no-store' } : { next: { revalidate: 60 } },
-    );
-    const summary = run?.summary;
-    const dataDate = summary?.data_date ?? run?.run_date ?? null;
-    const picks = signals.filter(signal => signal.explanation_json?.forecast);
-    const hues = huesFor(picks.map(pick => pick.sector));
-    const [calls, nifty] = await Promise.all([
-      Promise.all(picks.map(async (pick, i) => toCall(pick, await closesOf(`${pick.symbol}.NS`, dataDate, pick.explanation_json!.forecast!.reference_close), hues[i]))),
-      picks.length ? null : closesOf('^NSEI', dataDate).catch(() => null),
-    ]);
-    const typical = summary?.typical_p_beat;
-    const record = (summary?.live_record as LiveRecord | null | undefined) ?? null;
-    return {
-      id: run?.id ?? null,
-      at: new Date().toISOString(),
-      today: sessionContext().today,
-      target: run?.target_date ?? null,
-      dataDate,
-      model: run?.model_version ?? null,
-      calls,
-      note: calls.length ? null : (summary?.withheld_reason ?? summary?.side_notes?.sell ?? summary?.side_notes?.buy ?? null),
-      typical: typeof typical === 'number' ? Math.round((1 - typical) * 100) : null,
-      record,
-      tested: (summary?.publish?.sell?.plan as PlanStats | null | undefined) ?? null,
-      names: namesIn(record),
-      nifty,
-    };
-  } catch (error) {
-    if (!isBuilding()) throw error;
-    console.warn('[tonight] the backend did not answer during the build:', error);
-    return nothingYet(null);
+  const started = Date.now();
+  for (;;) {
+    try {
+      return await ask(fresh);
+    } catch (error) {
+      if (!isBuilding()) throw error;
+      console.warn(`[tonight] the backend did not answer during the build: ${error instanceof Error ? error.message : error}`);
+      if (Date.now() - started > BUILD_ASKS_FOR) return nothingYet(null);
+      await new Promise(done => setTimeout(done, 5000));
+    }
   }
 }

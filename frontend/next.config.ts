@@ -10,6 +10,8 @@ const nextConfig: NextConfig = {
   // block. Listing the other origins we actually browse from avoids that.
   allowedDevOrigins: ['127.0.0.1', '192.168.137.1'],
   poweredByHeader: false,
+  // A build may wait for the small backend, which can be busy or starting: lib/server/tonight.ts.
+  staticPageGenerationTimeout: 240,
   // Baseline security headers on every response. Vercel already redirects
   // http to https; HSTS tells browsers never to try plain http again.
   async headers() {
