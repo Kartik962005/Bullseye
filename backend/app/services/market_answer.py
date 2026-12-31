@@ -75,7 +75,7 @@ def _subject(text: str) -> str | None:
 def market_answer(question: str) -> Said | None:
     """The answer, or None for a question of another kind. For questions that name no company."""
     text = " ".join(question.split())
-    for answer in (_about_the_site, _record, _calls, _hours, _what_it_costs, _index_looked_up, _how_it_did):
+    for answer in (_about_the_site, _how_they_went, _record, _calls, _hours, _what_it_costs, _index_looked_up, _how_it_did):
         said = answer(text)
         if said:
             return said
@@ -508,6 +508,9 @@ _WHY_IT = re.compile(r"\W*(?:(?:and|so|but|ok)\W+)*(?:why|how come)(?: (?:is|did
 
 def call_on(question: str, symbol: str, name: str) -> Said | None:
     """Bullseye's own call on one share and what stood out in its prices, or that there is none. The question says "it" for the share."""
+    went = _how_they_went(question, symbol, name)
+    if went:
+        return went
     if _OTHER_CALLS.search(question) or _OF_THE_COMPANY.search(question) or not (_A_CALL_ON_IT.search(question) or _WHY_IT.fullmatch(question) or _ITS_PLAN.search(question)):
         return None
     listed = _list_of_the_evening()
@@ -613,6 +616,94 @@ def _record(text: str) -> Said | None:
         said.append(f"On past prices, from {long_day(tested.get('first_day'))} to {long_day(tested.get('last_day'))}, {tested['win_rate'] * 100:.0f}% of the newer model's calls made money.")
     said.append("So a call is a little better than a coin toss, not a sure thing. The Record page lists every one, good and bad.")
     return Said(" ".join(said), ["What are your calls for the next session?", "How did the market do this week?", "Explain the difference between win rate and profitability"])
+
+
+# ── How the last calls ended ─────────────────────────────────────────────────
+_A_CALL = (
+    r"(?:(?:the|your|bullseye'?s|\w+day'?s|week'?s|evening'?s|those|these|last|recent|latest|all) (?:(?:last|recent|latest|past|few|two|three|five|intraday|new|other|\d+) ){0,2}(?:sells|buys|shorts)"
+    r"|(?:(?:sell|buy|short|intraday) )?calls?|picks?|predictions?|signals?|tips?|recommendations?)"
+)
+_ENDED = r"(?:do|doing|done|go|going|gone|went|work(?:ed|ing)?|turn(?:ed)? out|perform\w*|right|wrong|correct|end(?:ed)?|f[ae]ll|fallen|hit|reach(?:ed)?|make|made|lose|lost)"
+_HOW_THEY_WENT = re.compile(
+    rf"\b(?:did|were|was|have|has|had)\b[^.?!]{{0,40}}\b{_A_CALL}\b[^.?!]{{0,40}}\b{_ENDED}\b"
+    rf"|\b{_A_CALL}\b[^.?!]{{0,20}}\b(?:did|were|was|went|fell|hit|made|lost|worked|results?|outcomes?|performance)\b"
+    rf"|\b(?:results?|outcomes?|performance|what happened)\b[^.?!]{{0,30}}\b{_A_CALL}\b",
+    re.IGNORECASE,
+)
+_NOT_OURS = re.compile(r"\b(?:rules?|strateg\w+|backtest\w*|test\w*|rsi|macd|averages?|crossovers?|bollinger|supertrend|indicators?|analysts?|brokers?|brokerages?|experts?|options?|rbi|budget)\b", re.IGNORECASE)
+
+
+def _how_they_went(text: str, symbol: str | None = None, name: str | None = None) -> Said | None:
+    """ "How did the sells do this week?", "Were yesterday's calls right?", "Did your call on it work?": each call of the
+    sessions that are asked about, with what the share did and what the trade made."""
+    if not _HOW_THEY_WENT.search(text) or _OTHER_CALLS.search(text) or _NOT_OURS.search(text):
+        return None
+    record = ((_list_of_the_evening().get("model_run") or {}).get("summary") or {}).get("live_record") or {}
+    sessions = sorted(((date.fromisoformat(str(session["date"])[:10]), session.get("calls") or []) for session in record.get("sessions") or []), key=lambda session: session[0], reverse=True)
+    if not sessions:
+        return None
+    chosen, when = _sessions_meant(text, sessions)
+    if symbol:
+        chosen = [(day, [call for call in calls if call.get("symbol") == symbol]) for day, calls in chosen]
+    calls = [call for _, some in chosen for call in some]
+    more = ["What are your calls for the next session?", "How accurate are your calls?", "How did the market do this week?"]
+    if not calls:
+        return Said(f"{when} Bullseye had no call{f' on {name}' if name else ''}.", more)
+    names = {} if symbol else {str(row.get("symbol")): _company(row) for row in get_snapshot_rows(max_age_hours=None)}
+    sells = all(call.get("direction") == "SELL" for call in calls)
+    traded = [float(call["plan_pct"]) for call in calls if call.get("plan") not in (None, "skipped") and call.get("plan_pct") is not None]
+    went = f"{sum(bool(call.get('moved')) for call in calls)} of {len(calls)}{f' calls on {name}' if name else ' sell calls' if sells else ' calls'} {'fell' if sells else 'went the right way'} from the open to the close."
+    said = [f"{when} {went}"]
+    if traded:
+        average = sum(traded) / len(traded)
+        said[0] += f" Traded as planned, {sum(made > 0 for made in traded)} of {len(traded)} made money, and a trade {'made' if average >= 0 else 'lost'} {abs(average):.2f}% on average after costs."
+    said.append("\n".join(f"- {day:%A} {day.day} {day:%B}: {'. '.join(_how_it_ended(call, names.get(str(call.get('symbol'))) or (name if symbol else None)) for call in some)}." for day, some in chosen if some))
+    plan = record.get("plan") or {}
+    if plan.get("taken"):
+        average = float(plan.get("avg_pct") or 0)
+        said.append(
+            f"Since {long_day(record.get('since'))}, {plan['wins']:,} of {plan['taken']:,} trades made money ({plan['wins'] / plan['taken'] * 100:.0f}%), and a trade {'made' if average >= 0 else 'lost'} {abs(average):.2f}% on average. "
+            "So a call is a little better than a coin toss, not a sure thing."
+        )
+    return Said("\n\n".join(said), more)
+
+
+def _sessions_meant(text: str, sessions: list[tuple[date, list[dict[str, Any]]]]) -> tuple[list[tuple[date, list[dict[str, Any]]]], str]:
+    """The sessions that a question is about, and the words for them. The record holds the last five, newest first."""
+    lower, today, newest = text.lower(), this_moment().date(), sessions[0]
+    monday = today - timedelta(days=today.weekday())
+
+    def one(session: tuple[date, list[dict[str, Any]]], before: str = "") -> tuple[list[tuple[date, list[dict[str, Any]]]], str]:
+        return [session], f"{before}On {_day(session[0])}"
+
+    if re.search(r"\b(?:today|tonight)\b", lower):
+        return one(newest, "" if newest[0] == today else "Today's calls have no result yet. " if market_calendar.is_trading_day(today) else "NSE is closed today. ")
+    named = re.search(rf"\b({'|'.join(_WEEKDAYS)})\b", lower)
+    before = [session for session in sessions if (session[0] < today if "yesterday" in lower else named and session[0].weekday() == _WEEKDAYS.index(named[1]))]
+    if before:
+        return one(before[0])
+    if re.search(r"\b(?:last|latest) (?:session|trading day|calls?|picks?|sells|buys)\b", lower):
+        return one(newest)
+    for words, first in (("this week", monday), ("last week", monday - timedelta(days=7))):
+        days = {first + timedelta(days=i) for i in range(7)}
+        some = [session for session in sessions if session[0] in days]
+        # Only a week that the record holds in full: of last week its first days may be gone.
+        if words in lower and some and all(day in {session[0] for session in some} or not market_calendar.is_trading_day(day) for day in days if day < today):
+            return some, words.capitalize()
+    return sessions, f"In the last {_count(len(sessions))} sessions" if len(sessions) > 1 else f"On {_day(newest[0])}"
+
+
+def _how_it_ended(call: dict[str, Any], name: str | None) -> str:
+    """ "Swiggy fell 0.7% and the trade made 0.6%"."""
+    move, made, plan = call.get("move_pct"), call.get("plan_pct"), call.get("plan")
+    who = name or str(call.get("symbol"))
+    said = f"{who} was called" if move is None else f"{who} hardly moved" if abs(move) < 0.05 else f"{who} {'fell' if move < 0 else 'rose'} {abs(move):.1f}%"
+    if plan == "skipped":
+        return f"{said}, not traded because it opened too {'low to sell' if call.get('direction') == 'SELL' else 'high to buy'}"
+    if plan is None or made is None:
+        return said
+    at = {"stopped": " (stopped out)", "target": " (target reached, the rest stopped out)" if call.get("plan_rest") == "stopped" else " (target reached)"}.get(plan, "")
+    return f"{said} and the trade {'made' if made >= 0 else 'lost'} {abs(made):.1f}%{at}"
 
 
 # ── Bullseye itself ──────────────────────────────────────────────────────────

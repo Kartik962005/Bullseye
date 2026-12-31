@@ -329,7 +329,7 @@ h1, .msg h2 { font-size: clamp(38px, min(5.95vw, 9.6vh), 112px); line-height: 1 
 .sessions { padding-block: clamp(88px, 10vw, 152px) clamp(96px, 11vw, 176px) }
 .ses { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 24px 64px; padding-block: 34px; border-top: 1px solid var(--rule) }
 .ses h2 { font-size: 30px; letter-spacing: -.028em; line-height: 1.15 } .ses > div > p { margin-top: 10px; color: var(--soft); max-width: 30ch }
-.rw { display: grid; grid-template-columns: minmax(0, 1fr) 168px minmax(120px, 1.1fr) 84px; gap: 18px; align-items: center; width: 100%; min-height: 48px; text-align: left; font-variant-numeric: tabular-nums; border-radius: 8px }
+.rw { display: grid; grid-template-columns: minmax(0, 1fr) 168px minmax(120px, 1.1fr) 92px; gap: 18px; align-items: center; width: 100%; min-height: 48px; text-align: left; font-variant-numeric: tabular-nums; border-radius: 8px }
 .rw { text-decoration: none } .rw .mv, .rw .sk { color: var(--soft) } .rw .sk { text-align: right; font-size: 15px } .rw > b { text-align: right; font-weight: 500 } .rw .nm { white-space: normal; line-height: 1.25 } .mv i { font-style: normal } .mv i::before { content: ", " }
 .bl { position: relative; height: 10px } .bl i { position: absolute; top: 0; bottom: 0; width: max(2px, var(--v)) } .bl .w { left: var(--zero); background: var(--up); border-radius: 0 3px 3px 0 } .bl .l { right: calc(100% - var(--zero)); background: var(--down); border-radius: 3px 0 0 3px }
 
@@ -363,7 +363,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
 @keyframes vout { to { opacity: 0 } } @keyframes vin { from { opacity: 0 } }
 
 /* ---------- smaller screens ---------- */
-@media (max-width: 1180px) { .ses { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 24px 40px } .rw { grid-template-columns: minmax(0, 1.5fr) 150px minmax(80px, 1fr) 72px } .tb .k-dy { display: none } .top nav { margin-left: 36px; gap: 28px } .tools { gap: 20px } }
+@media (max-width: 1180px) { .ses { grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 24px 40px } .rw { grid-template-columns: minmax(0, 1.5fr) 150px minmax(80px, 1fr) 92px } .tb .k-dy { display: none } .top nav { margin-left: 36px; gap: 28px } .tools { gap: 20px } }
 @media (max-width: 1060px) { .strip { gap: 24px } .strip h3 { font-size: 22px } .msg { grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 32px } .tb :is(.k-pb, .k-ret1m) { display: none } .names { --beside: 310px } .names:not([hidden]) + .sebi { max-width: 286px } .sebi { max-width: 34ch; text-align: right; line-height: 1.35 } }
 @media (max-width: 860px) {
   :root { --tabs: calc(64px + env(safe-area-inset-bottom, 0px)) }
@@ -390,7 +390,7 @@ html[data-vt="fade"]::view-transition-old(root) { animation: vout .14s ease-in b
   .tb thead { display: none } .tb, .tb tbody { display: block } .tb tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; min-height: 72px; border-bottom: 1px solid var(--rule) }
   .tb tbody :is(th, td) { height: auto; padding: 0; border: 0; width: auto } .tb tbody th { grid-row: 1 / 3; min-width: 0 } .tb tbody td { display: none; grid-column: 2 } .tb tbody td.k-price { display: block; align-self: end } .tb tbody td.main { display: block; align-self: start; font-size: 15px } .tb tbody td.main[data-label] { color: var(--soft) } .tb tbody td.main[data-label]::before { content: attr(data-label) " " }
   .sn .nm { display: block; padding-block: 0 } .sn .nm small { display: block; margin: 2px 0 0 }
-  .ses { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-block: 28px } .rw { grid-template-columns: minmax(0, 1fr) auto 66px; gap: 10px } .bl { display: none }
+  .ses { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-block: 28px } .rw { grid-template-columns: minmax(0, 1fr) auto 86px; gap: 10px } .bl { display: none }
   .pc2 { grid-template-columns: minmax(0, 1fr) auto; gap: 0 14px; padding-block: 11px } .pc2 > :first-child { grid-row: 1 / 3 } .pc2 > :nth-child(3) { grid-column: 2; font-size: 15px } .pc2 > :nth-child(2):is(:last-child, :has(+ :empty)) { grid-row: 1 / 3 } .pc2 > :empty { display: none }
   .mail { flex-direction: column } .mail .btn, .mail input { width: 100%; flex: none } .ft { flex-direction: column; align-items: flex-start; font-size: 14px }
   #find { width: 100vw; max-width: 100vw; margin: 0; border-radius: 0 0 18px 18px; max-height: 100dvh } #fq { font-size: 18px; height: 64px } .fb { padding-left: 20px } #fn { padding-inline: 20px } #fl { padding-inline: 8px } .win { width: 100vw; max-width: 100vw; max-height: 100dvh; margin: 0; border-radius: 0 0 18px 18px } .wh { padding: 14px 8px 0 20px } .wh h2 { font-size: 26px } .wb { padding: 10px 20px 24px } .set select { max-width: 52vw }

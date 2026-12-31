@@ -180,6 +180,39 @@ class CallTests(WithNumbers):
         said = self.said("How accurate are your calls?")
         self.assertTrue(said.startswith("Since 29 October 2026, 276 calls could be traded as planned and 148 of them made money (54%). After costs a call made 0.09% on average."), said)
 
+    def test_how_the_last_calls_ended(self):
+        def ended(symbol, move, plan, made=None, **more):
+            return {"symbol": symbol, "direction": "SELL", "move_pct": move, "plan": plan, "plan_pct": made, "moved": move < 0, **more}
+
+        record = RECORD["live_record"] | {
+            "sessions": [
+                {"date": "2026-12-24", "calls": [ended("SWIGGY", -0.99, "held", 0.84), ended("BANK1", 1.3, "stopped", -1.5)]},
+                {"date": "2026-12-23", "calls": [ended("SWIGGY", -2.0, "skipped"), ended("BANK2", -3.1, "target", 0.4, plan_rest="stopped")]},
+            ]
+        }
+        self.listed = evening(live_record=record)
+        lines = self.said("How did the sells do this week?").splitlines()
+        # The record starts on Wednesday, so it does not say "this week".
+        self.assertEqual(lines[0], "In the last two sessions 3 of 4 sell calls fell from the open to the close. Traded as planned, 2 of 3 made money, and a trade lost 0.09% on average after costs.")
+        self.assertEqual(lines[2], "- Thursday 24 December: SWIGGY fell 1.0% and the trade made 0.8%. Bank 1 rose 1.3% and the trade lost 1.5% (stopped out).")
+        self.assertEqual(lines[3], "- Wednesday 23 December: SWIGGY fell 2.0%, not traded because it opened too low to sell. Bank 2 fell 3.1% and the trade made 0.4% (target reached, the rest stopped out).")
+        self.assertTrue(lines[-1].startswith("Since 29 October 2026, 148 of 276 trades made money (54%), and a trade made 0.09% on average."), lines[-1])
+        for question, start in (
+            ("Were yesterday's calls right?", "On Thursday 24 December 2026 1 of 2 sell calls fell"),
+            ("Results of Wednesday's calls", "On Wednesday 23 December 2026 2 of 2 sell calls fell"),
+            ("today's calls result", "NSE is closed today. On Thursday 24 December 2026 1 of 2"),
+        ):
+            with self.subTest(question):
+                self.assertTrue(self.said(question).startswith(start), self.said(question))
+        self.now = "2026-12-24 12:00"
+        self.listed = evening(live_record=record | {"sessions": record["sessions"][1:]})
+        self.assertTrue(self.said("How did today's calls go?").startswith("Today's calls have no result yet. On Wednesday 23 December 2026 2 of 2"))
+        self.assertTrue(call_on("how did the call on it do?", "SWIGGY", "Swiggy").text.startswith("On Wednesday 23 December 2026 1 of 1 calls on Swiggy fell from the open to the close.\n\n- Wednesday"))
+        self.assertEqual(call_on("Was your call on it right?", "TCS", "TCS").text, "On Wednesday 23 December 2026 Bullseye had no call on TCS.")
+        for question in ("How do your calls work?", "Has the sell-off ended?", "Did RSI signals work this year?", "Did the analysts' predictions turn out right?", "Did the company that buys Tata Steel do well?"):
+            with self.subTest(question):
+                self.assertIsNone(market._how_they_went(question))
+
     def test_one_share_on_the_list(self):
         for question in ("Why it?", "Why is it a sell?", "What is your call on it?", "Will it fall tomorrow?"):
             with self.subTest(question):

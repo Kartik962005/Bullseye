@@ -9,7 +9,7 @@ import type { GradedCall, LiveRecord, PlanStats, ScoredSession } from '@/lib/dai
 import { sharePath } from '@/lib/market';
 import { countWord, sinceText, type Tonight } from '@/lib/tonight';
 import { useTonight } from '@/lib/tonight-client';
-import { inr, longDay, pct, weekday } from '@/lib/ui';
+import { inr, longDay, weekday } from '@/lib/ui';
 
 const size = (v: number, digits = 2) => `${Math.abs(v).toFixed(digits)}%`;
 
@@ -118,7 +118,7 @@ function Session({ session, names, span }: { session: ScoredSession; names: Reco
                 {endOf(call) && <i>{endOf(call)}</i>}
               </span>
               <span className="bl">{made !== null && <i className={made >= 0 ? 'w' : 'l'} style={{ '--v': `${((Math.abs(made) / span) * 100).toFixed(1)}%` } as CSSProperties} />}</span>
-              {made === null ? <span className="sk">not traded</span> : <b className={made >= 0 ? 'up' : 'dn'}>{pct(made, 1)}</b>}
+              {made === null ? <span className="sk">not traded</span> : <b className={made >= 0 ? 'up' : 'dn'}>{`${made >= 0 ? 'made' : 'lost'} ${size(made, 1)}`}</b>}
             </Go>
           );
         })}
