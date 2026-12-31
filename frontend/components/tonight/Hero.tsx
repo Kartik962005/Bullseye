@@ -114,7 +114,7 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
               <span className="more">{why.rest} </span>
               {why.model}
               {typical ? ` A typical share ${sell ? 'trails' : 'beats'} it on ${sell ? typical : 100 - typical}% of days.` : ''}
-              {call.bigNews ? ' It is in the news today, which the model does not read.' : ''}
+              {call.inTheNews ? ' It is in the news, which the model does not read.' : ''}
             </p>
           </div>
         </div>

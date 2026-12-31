@@ -88,7 +88,7 @@ export function SharePlan({ call, tonight, target }: { call: Call; tonight: Toni
               </li>
             ))}
           </ul>
-          <p>{call.bigNews ? 'There is big news on this company. ' : ''}The model does not read the news.</p>
+          <p>The model does not read the news.</p>
         </div>
       )}
     </section>

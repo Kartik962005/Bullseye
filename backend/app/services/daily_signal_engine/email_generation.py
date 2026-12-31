@@ -217,14 +217,13 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False, close_day: s
             ("Exit if it moves", exit_move),
             ("Right in testing", f"{round(rate * 100)}%" if rate is not None else "n/a"),
         ]
-    # The latest headline, as context: the model does not read news.
+    # One headline, as context: the model does not read news.
     news = forecast.get("news") or {}
     story = (news.get("stories") or [None])[0]
     news_line = ""
     if story:
         source = f" ({story['source']})" if story.get("source") else ""
-        caution = "Big news in the last two days, so expect a wilder day. " if news.get("big_news") else ""
-        news_line = f"{caution}In the news (not used by the model): {story['title']}{source}."
+        news_line = f"In the news (not used by the model): {story['title']}{source}."
     html = (
         f"<table role='presentation' width='100%' style='border-collapse:separate;border:1px solid {theme.LINE};"
         "border-radius:16px;margin:0 0 12px'><tr><td style='padding:16px 16px 6px'>"

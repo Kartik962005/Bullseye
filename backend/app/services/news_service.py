@@ -4,9 +4,9 @@ The forecast engine does not read news. It can't yet: Yahoo serves no news for
 NSE stocks, and no free source offers past Indian headlines dated well enough
 to test whether they would have helped. So two things happen instead:
 
-  * each published call carries its latest headlines, shown as context and
-    labelled as not used by the model, with a caution when results or other
-    big news came out in the last two days;
+  * each published call carries up to three headlines about its company, those
+    that tell an event first, shown as context and labelled as not used by the
+    model;
   * every evening the day's headlines for all forecast stocks are saved (one
     gzip JSON file a day in Storage), so that after a few months news can be
     tested walk-forward like every other input before it is allowed to count.
@@ -33,10 +33,18 @@ PREFIX = "news"
 _UA = {"User-Agent": "Mozilla/5.0 (compatible; BullseyeResearch/1.0)"}
 # Only at the end: "Container Corporation of India" is not known as "Container of India".
 _SUFFIX = re.compile(r"(\s+(ltd|limited|corporation|corp|co|inc|plc)\b\.?)+\s*$", re.IGNORECASE)
-# Words that mark news a trader would want to know about before the open.
-_BIG_NEWS = re.compile(
-    r"\b(q[1-4]|quarter(ly)?|results?|earnings|profit|loss|revenue|guidance|orders?|merger|acquisitions?|acquires?|"
-    r"block deal|stake|downgrades?|upgrades?|penalty|raids?|fraud|probe|fda|sebi|bans?|recall|resign(s|ed|ation)?)\b",
+# A headline that tells an event a trader would want to know about before the open: a deal, a result,
+# a ruling, an incident, a jump or a fall. A date for the next results is none.
+_EVENT = re.compile(
+    r"\b(merge[srd]?|merger|amalgamation|demerger|acqui(res?|red|ring|sitions?)|takeover|(majority|takes?|taking) control|"
+    r"stake|joint venture|jv|deal|buyback|open offer|rights issue|qip|dilution|delist\w*|"
+    r"profits?(?! booking)|loss(es)?|revenue|margins?|guidance|force majeure|"
+    r"(wins?|bags?|secures?|signs?|awarded)\b.*\b(orders?|contracts?|agreement|project)|"
+    r"penalty|fined|raids?|probe|fraud|bans?|banned|licen[cs]e|fda|recalls?|injunction|insolvency|default|"
+    r"cyber|breach|fire|blast|shutdown|halts?|cancels?|cancelled|scraps?|collapses?|termination|"
+    r"resign(s|ed|ation)?|steps? down|quits?|(appoints?|names?|joins)\b.*\b(ceo|cfo|chairman|managing director)|"
+    r"tariffs?|dut(y|ies)|price (hike|cut)s?|"
+    r"surges?|soars?|jumps?|plunges?|crash(es)?|tanks?|slumps?|sinks?|lifetime low)\b",
     re.IGNORECASE,
 )
 # First words shared by several companies, or that mean something else on their own: the next word is needed too.
@@ -102,13 +110,24 @@ _BUSINESS = re.compile(
     re.IGNORECASE,
 )
 _INPUT_TAX = re.compile(r"\b(c?gst|input tax|availment|section \d+)\b", re.IGNORECASE)
-# Quote pages that the search lists among the news, and namesakes: companies abroad, the railways' NTPC exam.
+# What the search lists among the news without being any: quote pages, price forecasts, lists of shares, chart
+# signals, routine notices; and namesakes: companies abroad, the railways' NTPC exam.
 _NOT_NEWS = re.compile(
     r"\bmarket cap\W+\w+:|\bshare price\b.*\b(live|chart)\b|\bfutures contract prices|\binteractive stock chart|"
-    r"\bstock price, news|\bseasonal returns|\btrader analysis|\b(asx|jse|nyse|nasdaq|lse|tsx|sgx)\s?:|"
-    r"\bsevern trent|\brrb\b",
+    r"\bstock price, news|\bseasonal returns|\btrader analysis|\b(asx|jse|nyse|nasdaq|lse|tsx|sgx|euronext)\s?:|"
+    r"\bsevern trent|\brrb\b|"
+    r"\b(share|stock) price($| (today|target|forecast|analysis|in \d{4}))|\bprice action\b|\bprice target|\btarget price|\bstock (analysis|heatmap|picks?)\b|"
+    r"\bvaluation\b.*\bbalance sheet|\bbalance sheet\b.*\bvaluation|\bp/e at\b|\bstop[- ]loss|\bshould you (buy|trade)|\bbuy,? sell or hold|"
+    r"\bstocks? (to|under|in focus|today)\b|\bstocks for today|\bbest\b.*\bstocks?\b|\btop (gainers|losers)|\btrade spotlight|"
+    r"\boptions? chain|\bopen interest|\b(calls|puts) (on|draw)\b|\bmarubozu|\brsi\b|\bdmas?\b|\btechnical (momentum|strength)|"
+    r"\bfutures\b.*\b(chart|price)|\badvanced charts?|\bshareholding\b|\btrading window|\brecord date|\binvestor meetings|"
+    r"\bconference call|\bagm\b|\besops?\b|\boption grantees",
     re.IGNORECASE,
 )
+# Sites whose stories are written from price tables, and posts.
+_NOT_A_PAPER = {"equitymaster", "facebook", "fourweekmba", "howl.link", "instagram", "linkedin", "marketsmojo", "reddit",
+                "simply wall st", "stockinvest.us", "trade brains portal", "univest", "x.com", "youtube"}
+_OTHER_SCRIPT = re.compile(r"[\u0900-\u0dff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
 _CACHE_SECONDS = 3 * 3600
 _CACHE = BoundedCache(maxsize=600, max_age=_CACHE_SECONDS)
 
@@ -134,7 +153,7 @@ def headlines(query: str, *, days: int = 1, limit: int = 15, timeout: float = 8.
     for item in root.findall(".//item"):
         raw = (item.findtext("title") or "").strip()
         title, _, source = raw.rpartition(" - ") if " - " in raw else (raw, "", "")
-        title = title.strip() or raw
+        title = " ".join((title or raw).split())
         if not title or title.lower() in seen:
             continue
         seen.add(title.lower())
@@ -167,9 +186,10 @@ def name_key(company: str) -> str:
 
 def _says(title: str, name: str) -> bool:
     """One word has to stand on its own ("Titan", not "Titans"), and in capitals when it is a short
-    abbreviation ("GAIL", not "Gail"). The last of several may go on ("Sun Pharma" in "Sun Pharmaceutical")."""
+    abbreviation ("GAIL", not "Gail") or a bank called Indian Bank. The last of several may go on
+    ("Sun Pharma" in "Sun Pharmaceutical")."""
     pattern = r"(?<![\w&-])" + re.escape(name) + ("" if " " in name else r"(?![\w&-])")
-    exact = name.isupper() and len(name) < 5
+    exact = (name.isupper() and len(name) < 5) or name == "Indian Bank"
     return bool(re.search(pattern, title, 0 if exact else re.IGNORECASE))
 
 
@@ -204,13 +224,21 @@ def _is_about(title: str, company: str, symbol: str) -> bool:
     return found is None or f"{symbol}.NS" in found or (symbol in _SAID_AS and not found)
 
 
-def is_big_news(story: dict[str, Any], within_hours: int = 48) -> bool:
-    """Results, deals, regulator action and the like, published recently."""
-    try:
-        age = datetime.now(timezone.utc) - datetime.fromisoformat(str(story.get("published")))
-    except (TypeError, ValueError):
-        return False
-    return age <= timedelta(hours=within_hours) and bool(_BIG_NEWS.search(story.get("title") or ""))
+def _from_a_paper(story: dict[str, Any]) -> bool:
+    """In English, and from neither a price site nor a social network."""
+    return str(story.get("source") or "").lower() not in _NOT_A_PAPER and not _OTHER_SCRIPT.search(story.get("title") or "")
+
+
+def tells_an_event(story: dict[str, Any]) -> bool:
+    return bool(_EVENT.search(story.get("title") or ""))
+
+
+def beside_a_call(stories: list[dict[str, Any]], company: str, symbol: str = "", limit: int = 3) -> dict[str, Any]:
+    """The headlines to show with a call: about its own company, those that tell an event first, else the
+    newest first. `big_news` says whether the first one tells an event."""
+    own = [story for story in stories if _from_a_paper(story) and names_company(story.get("title") or "", company, symbol)]
+    shown = sorted(own, key=lambda story: not tells_an_event(story))[:limit]
+    return {"stories": shown, "big_news": bool(shown) and tells_an_event(shown[0])}
 
 
 def _call_query(company: str, symbol: str) -> str:
@@ -226,13 +254,13 @@ def headlines_about(company: str, symbol: str = "", *, days: int, limit: int) ->
     except Exception as exc:  # noqa: BLE001 - whatever they stand beside is shown without them
         print(f"[News] headlines unavailable for {company}: {exc}")
         return None
-    return [story for story in found if _is_about(story["title"], company, symbol)][:limit]
+    return [story for story in found if _from_a_paper(story) and _is_about(story["title"], company, symbol)][:limit]
 
 
 def call_headlines(company: str, symbol: str = "", limit: int = 3) -> dict[str, Any] | None:
-    """The headlines of the last three days for a called company, and whether big news about it just came out."""
-    stories = headlines_about(company, symbol, days=3, limit=limit)
-    return None if stories is None else {"stories": stories, "big_news": any(is_big_news(story) for story in stories)}
+    """What the news of the last three days has to say about a called company."""
+    stories = headlines_about(company, symbol, days=3, limit=40)
+    return None if stories is None else beside_a_call(stories, company, symbol, limit)
 
 
 def archive_path(day: date) -> str:

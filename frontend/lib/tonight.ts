@@ -41,7 +41,8 @@ export type Call = {
   /** What the share has been doing. Background for the reader, not the model's reasons. */
   facts: string[];
   news: NewsItem[];
-  bigNews: boolean;
+  /** The first headline tells an event: a deal, a result, a ruling, a sharp move. */
+  inTheNews: boolean;
 };
 
 export type Tonight = {

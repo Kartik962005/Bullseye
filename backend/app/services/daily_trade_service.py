@@ -1030,11 +1030,10 @@ def latest_run(market: str, risk_level: str, signal_type: str, *, from_date: dat
 
 
 def _with_own_news(signal: dict[str, Any]) -> dict[str, Any]:
-    """Lists stored before 25 December 2026 may hold headlines about other companies: leave those out."""
-    news = ((signal.get("explanation_json") or {}).get("forecast") or {}).get("news")
-    if news and news.get("stories"):
-        news["stories"] = [story for story in news["stories"]
-                           if news_service.names_company(story.get("title") or "", signal.get("company_name") or "", signal["symbol"])]
+    """The headlines were stored with the list. An older list may hold some that would not be chosen today."""
+    forecast = (signal.get("explanation_json") or {}).get("forecast") or {}
+    if (forecast.get("news") or {}).get("stories"):
+        forecast["news"] = news_service.beside_a_call(forecast["news"]["stories"], signal.get("company_name") or "", signal["symbol"])
     return signal
 
 

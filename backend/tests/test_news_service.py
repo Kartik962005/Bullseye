@@ -50,10 +50,8 @@ class NewsTests(unittest.TestCase):
             stories = ns.headlines('"Solar Industries India"', days=3, limit=5)
         self.assertEqual([s["title"] for s in stories], ["Q2 results: profit up 79%", "Old story"])
         self.assertEqual(stories[0]["source"], "CNBC TV18")
-        self.assertTrue(ns.is_big_news(stories[0]))
-        self.assertFalse(ns.is_big_news(stories[1]))
 
-    def test_big_news_has_to_be_about_the_company(self):
+    def test_the_event_has_to_be_about_the_company(self):
         self.assertEqual(ns.name_key("IDFC First Bank Ltd."), "IDFC First")
         self.assertEqual(ns.name_key("Patanjali Foods Ltd."), "Patanjali")
         self.assertEqual(ns.name_key("Tata Power Company Ltd."), "Tata Power")
@@ -64,8 +62,40 @@ class NewsTests(unittest.TestCase):
             ns._CACHE.clear()
             with mock.patch.object(ns.urllib.request, "urlopen", return_value=FakeResponse(rss(*[(t, now) for t in titles]))):
                 self.assertEqual(ns.call_headlines("IDFC First Bank Ltd.", "IDFCFIRSTB")["big_news"], big)
-        old = (now - timedelta(days=3)).isoformat()
-        self.assertFalse(ns.is_big_news({"title": "IDFC First Bank Q2 results", "published": old}))
+
+    def test_a_headline_that_tells_an_event_comes_first(self):
+        stories = [{"title": "Adani Total Gas Share Price Analysis 2027: Near Its Low on a P/E of 76", "source": "Univest"},
+                   {"title": "Adani Total Gas To Review Q3 Results On January 19", "source": "Sahi"},
+                   {"title": "Adani Total Gas shares fall 8% as spot gas squeezes its margin", "source": "Mint"}]
+        news = ns.beside_a_call(stories, "Adani Total Gas Ltd.", "ATGL")
+        self.assertEqual(news, {"stories": [stories[2], stories[1]], "big_news": True})
+        # A date for the next results is news, but nothing has happened yet.
+        self.assertEqual(ns.beside_a_call(stories[:2], "Adani Total Gas Ltd.", "ATGL"), {"stories": [stories[1]], "big_news": False})
+        self.assertEqual(ns.beside_a_call(stories[:1], "Adani Total Gas Ltd.", "ATGL"), {"stories": [], "big_news": False})
+
+    def test_what_counts_as_an_event(self):
+        events = ["Yes Bank Shares Fall as SMBC Approves Rs 69,928-Crore Deal; Analysts Flag Dilution Risks",
+                  "Dixon Technologies shares plunge 14% as China's HKC joint venture collapses",
+                  "CG Power Q1FY27 profit surges 27%; auditor resigns", "Defence Ministry signs over 810 crore contract with BDL",
+                  "Jio Payments Bank Reports Cyber Incident", "United Spirits shares rise as govt slashes import duties on UK alcohol"]
+        others = ["Swiggy delivers half plates of food instead of 3 full plates order: Customer wins Rs 20,000 compensation",
+                  "CONCOR inaugurates 6,800 sqm warehouse at Varnama", "BSE Limited falls to 3,966 amid profit booking",
+                  "Avenue Supermarts Opens Three New Stores", "In conversation with the CEO of Tata Power"]
+        for title in events:
+            self.assertTrue(ns.tells_an_event({"title": title}), title)
+        for title in others:
+            self.assertFalse(ns.tells_an_event({"title": title}), title)
+
+    def test_price_pages_lists_and_posts_are_no_news(self):
+        for title, source in (("Cipla Stock: Price, Balance Sheet and Valuation", "Kalkine India"),
+                              ("Cipla Share Price Target 2027", "Mint"), ("Cipla Share Price", "Upstox"), ("CIPLA Options Chain", "TradingView"),
+                              ("Best pharma stocks to buy in India: Cipla, Lupin", "Livemint"),
+                              ("Pharma stocks today, December 31: Lupin and Cipla decline over 3%", "Business Upturn"),
+                              ("Buy, Sell Or Hold: Cipla, Bosch And Suzlon Energy", "NDTV Profit"),
+                              ("Cipla Trading Window Closed Q3 FY27", "Kalkine India"), ("Cipla wins a big order", "LinkedIn"),
+                              ("Cipla \u0915\u0947 \u0936\u0947\u092f\u0930", "Zee Business")):
+            self.assertEqual(ns.beside_a_call([{"title": title, "source": source}], "Cipla Ltd.", "CIPLA")["stories"], [], title)
+        self.assertEqual(len(ns.beside_a_call([{"title": "Cipla share price falls 6% after a US FDA warning", "source": "Mint"}], "Cipla Ltd.", "CIPLA")["stories"]), 1)
 
     def test_a_headline_has_to_name_the_company(self):
         yes = [("PI Industries shares slip 1% ahead of results", "PI Industries Ltd.", "PIIND"),
@@ -75,10 +105,12 @@ class NewsTests(unittest.TestCase):
                ("Dr. Reddy\u2019s gets a tax order", "Dr. Reddy's Laboratories Ltd.", "DRREDDY"),
                ("Sun Pharmaceutical keeps its guidance", "Sun Pharmaceutical Industries Ltd.", "SUNPHARMA"),
                ("Titan Company shares decline 1.4%", "Titan Company Ltd.", "TITAN"),
-               ("GAIL hosts oil and gas meet in Noida", "GAIL (India) Ltd.", "GAIL")]
+               ("GAIL hosts oil and gas meet in Noida", "GAIL (India) Ltd.", "GAIL"),
+               ("Indian Bank Poised For Margin Expansion", "Indian Bank", "INDIANB")]
         no = [("KEI Industries shares slid even though profit rose", "PI Industries Ltd.", "PIIND"),
               ("Bank of India halts digital banking", "Bank of Maharashtra", "MAHABANK"),
               ("Gail Kim says TNA fumbled", "GAIL (India) Ltd.", "GAIL"),
+              ("How hackers stole US$550,000 from an Indian bank", "Indian Bank", "INDIANB"),
               ("Trent McDuffie to face his toughest challenge", "Trent Ltd.", "TRENT"),
               ("Severn Trent shares slide 1.1%", "Trent Ltd.", "TRENT"),
               ("RRB NTPC exam analysis 2026", "NTPC Ltd.", "NTPC"),

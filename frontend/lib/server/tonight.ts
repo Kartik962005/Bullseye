@@ -68,7 +68,7 @@ function toCall(pick: Pick & { sector?: string | null }, series: Series, hue: Ca
       url: /^https:\/\//.test(story.url ?? '') ? (story.url as string) : null,
       published: story.published ?? null,
     })),
-    bigNews: Boolean(forecast.news?.big_news),
+    inTheNews: Boolean(forecast.news?.big_news),
   };
 }
 
