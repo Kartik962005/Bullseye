@@ -370,7 +370,18 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(picked.empty)
         notes = dts._side_notes(publish, 1, [])
         self.assertIn("paused", notes["buy"])
-        self.assertIn("52%", notes["sell"])
+        self.assertEqual(notes["sell"], "Sell calls are paused. In testing, even the strongest fell only 52% of the time and lagged the market 51%. "
+                                        "Both have to reach 55% before any are sent.")
+
+    def test_a_rate_from_a_handful_of_calls_is_not_quoted(self):
+        publish = {"buy": {"cut": None, "confirmed": False,
+                           "best": {"calls": 17, "days": 754, "right_rate": 0.2941, "market_rate": 0.4118}}}
+        self.assertEqual(dts._side_notes(publish, 1, [])["buy"],
+                         "Buy calls are paused. The model almost never finds a strong one: 17 in 754 test sessions, and 5 of them rose.")
+        # The mail writes it from the stored figures, not from the sentence stored with an older list.
+        run = {"summary": {"publish": publish, "side_notes": {"buy": "even the strongest rose only 29% of the time"}}, "status": "ready"}
+        with unittest.mock.patch.object(dts, "HORIZONS", (1,)):
+            self.assertNotIn("%", dts._digest_items({1: (run, [])})[0]["notes"]["buy"])
 
     def test_a_published_side_with_no_call_today_says_so(self):
         publish = {"buy": self.rule(0.99)}

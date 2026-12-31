@@ -1582,13 +1582,19 @@ def _side_notes(publish: dict[str, Any] | None, horizon: int, signal_rows: list[
             )
             continue
         best = rule.get("best") or rule.get("confirmation") or {}
-        notes[side] = (
-            f"{side.capitalize()} calls are paused for this horizon. In testing, even the strongest {moved} only "
-            f"{round(best['right_rate'] * 100)}% of the time and {versus} the market {round(best['market_rate'] * 100)}%, "
-            f"below the {bar}% both need to reach before calls are published."
-            if best.get("right_rate") is not None and best.get("market_rate") is not None
-            else f"{side.capitalize()} calls are paused for this horizon until they test better."
-        )
+        if best.get("right_rate") is None or best.get("market_rate") is None:
+            notes[side] = f"{side.capitalize()} calls are paused until they test better."
+        elif best.get("calls", _RECENT_MIN_CALLS) < _RECENT_MIN_CALLS:
+            # Five right out of seventeen is not "29% of the time": say how few there were.
+            notes[side] = (
+                f"{side.capitalize()} calls are paused. The model almost never finds a strong one: {best['calls']} in "
+                f"{best['days']:,} test sessions, and {round(best['right_rate'] * best['calls'])} of them {moved}."
+            )
+        else:
+            notes[side] = (
+                f"{side.capitalize()} calls are paused. In testing, even the strongest {moved} only {round(best['right_rate'] * 100)}% "
+                f"of the time and {versus} the market {round(best['market_rate'] * 100)}%. Both have to reach {bar}% before any are sent."
+            )
     return notes
 
 
@@ -2216,7 +2222,8 @@ def _digest_items(runs: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]]) 
         items.append({
             "horizon": horizon,
             "signals": signals,
-            "notes": summary.get("side_notes") or {},
+            # Written from the stored figures, so an older list is explained in today's words.
+            "notes": _side_notes(publish, horizon, signals) or summary.get("side_notes") or {},
             "captions": {side: caption for side in ("buy", "sell") if (caption := _side_caption(publish, side))},
             "last_session": summary.get("last_session"),
             "withheld": (summary.get("withheld_reason") or "No calls for this horizon yet.") if run.get("status") == "withheld" else None,
