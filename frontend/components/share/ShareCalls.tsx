@@ -29,7 +29,7 @@ export function ShareCalls({ symbol, name, record }: { symbol: string; name: str
       made: null,
     });
   }
-  // The last sessions also carry the plan's own result.
+  // The last sessions also carry what the trade made.
   for (const session of record?.sessions ?? []) {
     for (const call of session.calls) {
       const row = call.symbol === symbol ? rows.get(`${session.date}:${call.direction}`) : undefined;
@@ -58,13 +58,13 @@ export function ShareCalls({ symbol, name, record }: { symbol: string; name: str
                 </>
               )}
             </span>
-            {plans && <span>{row.made === null ? '' : `the plan ${row.made >= 0 ? 'made' : 'lost'} ${Math.abs(row.made).toFixed(1)}%`}</span>}
+            {plans && <span>{row.made === null ? '' : `the trade ${row.made >= 0 ? 'made' : 'lost'} ${Math.abs(row.made).toFixed(1)}%`}</span>}
           </div>
         ))}
       </div>
       <p className="note">
         Each call is graded on the day it was for, from the open to the close, against the average of the 200 shares.
-        {plans && ' The plan’s own result is after costs, and is shown for the last five sessions.'}
+        {plans && ' What the trade made or lost counts its stop, its target and the costs, and is shown for the last five sessions.'}
       </p>
     </section>
   );

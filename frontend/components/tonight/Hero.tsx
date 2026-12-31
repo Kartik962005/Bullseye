@@ -8,7 +8,7 @@ import { Stepper, useAmount } from '@/components/site/Stepper';
 import { Swap } from '@/components/site/Swap';
 import { hueCss, unpaintPage } from '@/lib/hues';
 import { createSignal, useSignal, type Signal } from '@/lib/signal';
-import { isSell, listName, planText, story, tradeOf, verb, type Call, type Tonight } from '@/lib/tonight';
+import { goalName, inHalves, isSell, listName, planText, story, tradeOf, verb, type Call, type Tonight } from '@/lib/tonight';
 import { glide, inr, rupees, weekday, whenIs } from '@/lib/ui';
 import { createHero, goalOf, moveText, type HeroChart } from './hero-chart';
 
@@ -144,7 +144,14 @@ export function Hero({ tonight, today, target }: { tonight: Tonight; today: stri
           )}
         </div>
         <div className="lab lv">
-          {call.target ? 'Target' : sell ? 'Likely low' : 'Likely high'} <b>{inr(goalOf(call))}</b>
+          {inHalves(call) ? (
+            <>
+              Target<span className="wide"> (half)</span>
+            </>
+          ) : (
+            goalName(call)
+          )}{' '}
+          <b>{inr(goalOf(call))}</b>
         </div>
         <div className="lab lv">
           {sell ? 'Sold' : 'Bought'} at <b>{inr(call.close)}</b>
@@ -201,6 +208,7 @@ function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; her
   const act = sell ? 'the shares back' : 'the shares';
   const how =
     call.target && near(goal) ? `The target ${sell ? 'buys' : 'sells'} ${act}` : near(call.stop) ? `The stop ${sell ? 'buys' : 'sells'} ${act}` : `You ${sell ? 'buy' : 'sell'} ${act}`;
+  const worth = `worth ${rupees(trade.value)}, after costs`;
 
   const spoken = `${inr(price)}, you ${made >= 0 ? 'make' : 'lose'} ${rupees(Math.abs(made))}`;
   useEffect(() => {
@@ -216,7 +224,9 @@ function Money({ call, priced, hero }: { call: Call; priced: Signal<Priced>; her
       <div className="side">
         <p className="pt2">
           {trade.shares
-            ? `${how} at ${inr(price)}. That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} worth ${rupees(trade.value)}, with costs taken off.`
+            ? inHalves(call) && near(goal) && trade.shares > 1
+              ? `Half the shares go at the target, ${inr(price)}. This is for all ${inr(trade.shares, 0)}, ${worth}.`
+              : `${how} at ${inr(price)}. That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} ${worth}.`
             : `That is more than the ${rupees(amount)} you chose, so there is no trade at this size. Choose a larger amount to see one.`}
         </p>
         <Stepper />

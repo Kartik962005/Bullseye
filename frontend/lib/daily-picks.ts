@@ -66,9 +66,9 @@ export type Forecast = {
 
 /**
  * Sell at the open unless it opens below `skip_below`; stop-loss `stop_pct` above
- * the entry (`stop_price` from the last close); buy back at the target `target_pct`
- * below the entry (`target_price` from the last close) or else by the close. Plans
- * made before targets were tested have no target.
+ * the entry and target `target_pct` below it (`stop_price` and `target_price` are
+ * for an opening at the last close). `target_share` of the trade is bought back at
+ * the target, or all of it on older plans, and the rest by the close.
  */
 export type TradePlan = {
   entry: 'open';
@@ -78,18 +78,24 @@ export type TradePlan = {
   stop_price: number;
   target_pct?: number;
   target_price?: number;
-  daily_vol: number;
-  exit: 'close' | 'target or close';
+  target_share?: number;
+  /** From the lowest to the highest price on a usual day of this share; the sizes are parts of it. */
+  day_range?: number;
+  /** How far below its open the middle one of such calls closed in testing. */
+  usual_close_pct?: number;
+  exit: string;
   /** Round-trip costs the plan was tested with. */
   cost?: number;
 };
 
 /** How the sell plan did on the untouched half of the test, after `cost` a trade. */
 export type PlanStats = {
-  stop_vol: number;
-  /** Target distance in daily volatilities; absent on plans tested without one. */
-  target_vol?: number;
-  skip_gap: number;
+  /** The skip line, the stop and the target, as parts of the share's usual day. */
+  skip_range?: number;
+  stop_range?: number;
+  target_range?: number;
+  /** How much of a trade was bought back at the target; all of it where this is missing. */
+  target_share?: number;
   cost: number;
   first_day: string;
   last_day: string;
@@ -150,6 +156,8 @@ export type GradedCall = {
   edge_pct?: number;
   /** How the printed sell plan did: held to the close, stopped out, reached the target, or skipped at the open. */
   plan?: 'held' | 'stopped' | 'target' | 'skipped';
+  /** The part left after the target ran into the stop. */
+  plan_rest?: 'stopped' | null;
   /** The plan's result after costs, in percent. */
   plan_pct?: number;
 };

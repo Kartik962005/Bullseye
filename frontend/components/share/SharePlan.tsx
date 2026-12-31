@@ -9,9 +9,11 @@ import { goalOf } from '@/components/tonight/hero-chart';
 import { liveText } from '@/components/tonight/Trio';
 import { loadSessionLevels, type PlanStats } from '@/lib/daily-picks';
 import { liveState } from '@/lib/live';
-import { closeOf, factSentence, isSell, tradeOf, type Call, type Tonight } from '@/lib/tonight';
+import { closeOf, factSentence, goalName, inHalves, isSell, tradeOf, type Call, type Tonight } from '@/lib/tonight';
 import { useClock } from '@/lib/tonight-client';
 import { clamp, dayMonth, inr, longDay, rupees, weekday, whenIs } from '@/lib/ui';
+
+const percent = (fraction: number) => `${(fraction * 100).toFixed(1)}%`;
 
 /** The plan for one of tonight's calls: the orders, what they can make or lose, and how to place them. */
 export function SharePlan({ call, tonight, target }: { call: Call; tonight: Tonight; target: string }) {
@@ -22,6 +24,9 @@ export function SharePlan({ call, tonight, target }: { call: Call; tonight: Toni
   const trading = clock?.phase === 'open' && today === target;
   const { data: levels } = useSWR(trading ? `levels:${call.symbol}` : null, () => loadSessionLevels([call.symbol]), { refreshInterval: 60_000 });
   const live = levels ? liveState(levels.levels[call.symbol], call) : null;
+  // Until the share has opened, the stop and the target are those for an opening at the last close.
+  const opened = live && live.kind !== 'skipped' ? live : null;
+  const [stopAt, goalAt] = [opened?.stop ?? call.stop, opened?.target ?? goal];
   const typical = tonight.typical;
 
   return (
@@ -35,7 +40,7 @@ export function SharePlan({ call, tonight, target }: { call: Call; tonight: Toni
           </p>
         </div>
       </div>
-      {live && <p className="nowline">{liveText(live)}</p>}
+      {live && <p className="nowline">{liveText(live, call)}</p>}
       <dl className="nums">
         <div>
           <dt>{sell ? 'Sell at, or better' : 'Buy at'}</dt>
@@ -43,19 +48,29 @@ export function SharePlan({ call, tonight, target }: { call: Call; tonight: Toni
         </div>
         <div>
           <dt>Stop</dt>
-          <dd>{inr(call.stop)}</dd>
+          <dd>{inr(stopAt)}</dd>
         </div>
         <div>
-          <dt>{call.target ? 'Target' : sell ? 'Likely low' : 'Likely high'}</dt>
-          <dd>{inr(goal)}</dd>
+          <dt>{goalName(call)}</dt>
+          <dd>{inr(goalAt)}</dd>
         </div>
         <div>
           <dt>Place the order</dt>
           <dd>9:00 to 9:08</dd>
         </div>
       </dl>
+      {sell && call.target && call.targetPct && (
+        <p className="sized">
+          {opened
+            ? `The stop and the target are for today’s opening price of ${inr(opened.open)}.`
+            : `The stop and the target are for an opening at ${closeOf(tonight.dataDate)} of ${inr(call.close)}. If your sell fills at another price, set the stop ${percent(call.stopPct)} above it and the target ${percent(call.targetPct)} below it.`}
+          {call.usualDay && call.usualClose
+            ? ` On a usual day this share moves about ${percent(call.usualDay)} between its lowest and highest price, and a call like this typically closes about ${percent(call.usualClose)} below its open. So the target is a price to take some profit at, not a forecast.`
+            : ''}
+        </p>
+      )}
       <Slider call={call} day={tonight.dataDate} />
-      <How call={call} tested={tonight.tested} />
+      <How call={call} tested={tonight.tested} stop={stopAt} goal={goalAt} />
       {call.news.length > 0 && (
         <div className="newsl">
           <h3>In the news</h3>
@@ -95,6 +110,7 @@ function Slider({ call, day }: { call: Call; day: string | null }) {
   const place = (v: number) => (v - goal) / (call.stop - goal);
   const made = trade.at(price);
   const wins = trade.shares ? made >= 0 : sell ? price < call.close : price > call.close;
+  const halves = inHalves(call) && trade.shares > 1 && Math.abs(price - goal) < 1e-6;
 
   useEffect(() => {
     const draw = () => {
@@ -139,7 +155,7 @@ function Slider({ call, day }: { call: Call; day: string | null }) {
           </p>
           <p>
             {trade.shares
-              ? `That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} worth ${rupees(trade.value)}, ${sell ? 'sold' : 'bought'} at ${closeOf(day)}, with costs taken off.`
+              ? `That is on ${inr(trade.shares, 0)} ${trade.shares === 1 ? 'share' : 'shares'} worth ${rupees(trade.value)}, ${sell ? 'sold' : 'bought'} at ${closeOf(day)}, with costs taken off.${halves ? ' Half of them go at the target. The rest go by 3:15, at whatever the price is then.' : ''}`
               : `One share can lose ${rupees(trade.perShare)}. That is more than the ${rupees(amount)} you chose, so there is no trade at this size.`}
           </p>
         </div>
@@ -188,19 +204,21 @@ function Slider({ call, day }: { call: Call; day: string | null }) {
   );
 }
 
-function How({ call, tested }: { call: Call; tested: PlanStats | null }) {
+function How({ call, tested, stop, goal }: { call: Call; tested: PlanStats | null; stop: number; goal: number }) {
   const steps = isSell(call)
     ? [
         call.sellAt
           ? `Between 9:00 and 9:08 AM, place a limit order to sell at ${inr(call.sellAt)}. Mark it intraday (MIS). It fills at the official opening price, if that is ${inr(call.sellAt)} or higher.`
           : 'Between 9:00 and 9:08 AM, place an order to sell at the open. Mark it intraday (MIS).',
         'If it has not filled by 9:15, cancel it and skip this share for the day. Shares that opened lower than this lost money in our tests.',
-        `If it filled, add a stop order (SL-M) to buy back at ${inr(call.stop)}${call.target ? ` and a limit order to buy back at ${inr(call.target)}. When one of them fills, cancel the other` : ''}.`,
+        inHalves(call)
+          ? `If it filled, add a stop order (SL-M) to buy all of it back at ${inr(stop)}, and a limit order to buy half back at ${inr(goal)}. When the target fills, cut the stop to the half that is left.`
+          : `If it filled, add a stop order (SL-M) to buy back at ${inr(stop)}${call.target ? ` and a limit order to buy back at ${inr(goal)}. When one of them fills, cancel the other` : ''}.`,
         'Buy back whatever is still open by 3:15 PM.',
       ]
     : [
         'Between 9:00 and 9:08 AM, place an order to buy at the open.',
-        `Once it has filled, add a stop order (SL-M) to sell at ${inr(call.stop)}. This side has no tested target yet.`,
+        `Once it has filled, add a stop order (SL-M) to sell at ${inr(stop)}. This side has no tested target yet.`,
         'Sell whatever is still open by 3:15 PM.',
       ];
   return (
@@ -214,7 +232,7 @@ function How({ call, tested }: { call: Call; tested: PlanStats | null }) {
       <p>
         Prices here come from Yahoo Finance, so check your broker’s screen first. All of an evening’s calls are the same kind of trade, and one strong market day can stop out every one of them.
         {tested
-          ? ` We tested this plan on ${inr(tested.calls, 0)} trades the model had never seen${tested.first_day && tested.last_day ? `, from ${longDay(tested.first_day)} ${tested.first_day.slice(0, 4)} to ${longDay(tested.last_day)} ${tested.last_day.slice(0, 4)}` : ''}: ${Math.round(tested.win_rate * 100)}% made money, and the average was ${(tested.avg_after_cost * 100).toFixed(2)}% a trade after costs.${tested.losing_streak ? ` The longest run of losing days was ${tested.losing_streak}.` : ''}`
+          ? ` We tested this plan on ${inr(tested.calls, 0)} trades the model had never seen${tested.first_day && tested.last_day ? `, from ${longDay(tested.first_day)} ${tested.first_day.slice(0, 4)} to ${longDay(tested.last_day)} ${tested.last_day.slice(0, 4)}` : ''}: ${Math.round(tested.win_rate * 100)}% made money, and the average was ${(tested.avg_after_cost * 100).toFixed(2)}% a trade after costs.${tested.target_rate ? ` ${Math.round(tested.target_rate * 100)}% reached the target and ${Math.round(tested.stop_rate * 100)}% hit the stop.` : ''}${tested.losing_streak ? ` The longest run of losing days was ${tested.losing_streak}.` : ''}`
           : ''}
       </p>
     </div>

@@ -24,7 +24,13 @@ export type Call = {
   target: number | null;
   stopPct: number;
   targetPct: number | null;
+  /** How much of the trade is bought back at the target. */
+  targetShare: number;
   skipGap: number | null;
+  /** How far the share moves from its lowest to its highest price on a usual day, which the plan is sized to. */
+  usualDay: number | null;
+  /** How far below its open such a call typically closes. */
+  usualClose: number | null;
   /** Round-trip costs, as a fraction of the trade. */
   cost: number;
   /** The model's likely range for the day, as prices. */
@@ -67,6 +73,12 @@ export const HERO_SESSIONS = 130;
 export const LOOK_BACK = 20;
 
 export const isSell = (call: Pick<Call, 'side'>) => call.side === 'SELL';
+
+/** Half of the shares are bought back at the target and the rest by the close. */
+export const inHalves = (call: Pick<Call, 'target' | 'targetShare'>) => call.target !== null && call.targetShare < 1;
+
+/** The good end of the trade: the target, or the far end of the likely range. */
+export const goalName = (call: Call) => (inHalves(call) ? 'Target (half)' : call.target ? 'Target' : isSell(call) ? 'Likely low' : 'Likely high');
 
 /** Enough of a list to tell a share's reader that the share is not on it. */
 export type PassedOver = { target: string; today: string; calls: number; sells: boolean };
@@ -122,7 +134,7 @@ export function planText(call: Call) {
   if (!isSell(call)) {
     return `Buy at the 9:15 open. Set the stop at ${inr(call.stop)}, and sell whatever is left at 3:15. This side has no tested target yet.`;
   }
-  const target = call.target ? 'the stop and the target' : 'the stop';
+  const target = inHalves(call) ? 'the stop, and the target for half of the shares' : call.target ? 'the stop and the target' : 'the stop';
   return `Sell at ${call.sellAt ? `${inr(call.sellAt)} or better, placed between 9:00 and 9:08` : 'the 9:15 open'}. Once the order fills, set ${target}. Buy back whatever is left at 3:15.`;
 }
 
@@ -147,7 +159,7 @@ export function tradeOf(call: Pick<Call, 'side' | 'close' | 'stop' | 'cost'>, ri
 
 // ── The record ──────────────────────────────────────────────────────────────
 
-/** One bar of the record: what the plan made or lost on one call. */
+/** One bar of the record: what the trade made or lost on one call. */
 export type Result = { date: string; symbol: string; side: 'SELL' | 'BUY'; move: number | null; made: number };
 
 /** The graded calls of the last sessions, oldest first; skipped calls are left out. */

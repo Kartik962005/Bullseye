@@ -14,10 +14,11 @@ function stops(tested: PlanStats | null) {
     tested && tested.stop_rate
       ? ` In our tests the stop was hit on ${pct(tested.stop_rate)} of sells${tested.target_rate ? ` and the target on ${pct(tested.target_rate)}` : ''}.`
       : '';
+  const half = Boolean(tested?.target_share && tested.target_share < 1);
   return [
     { at: 540, time: '9:00 AM', text: 'Place the sell order. It fills at the official opening price, or not at all.' },
-    { at: 555, time: '9:15 AM', text: 'If it filled, add the stop and the target. If it did not, skip that share for the day.' },
-    { at: 735, time: 'Through the day', text: `Leave it alone.${hits}` },
+    { at: 555, time: '9:15 AM', text: `If it filled, add the stop, and the target${half ? ' for half of the shares' : ''}. If it did not, skip that share for the day.` },
+    { at: 735, time: 'Through the day', text: `${half ? 'When a target fills, cut that stop to the shares that are left.' : 'Leave it alone.'}${hits}` },
     { at: 915, time: '3:15 PM', text: 'Buy back whatever is still open, and cancel the other orders.' },
     { at: 1080, time: '6:00 PM', text: 'Read the next calls. They come by email after the close.' },
   ];

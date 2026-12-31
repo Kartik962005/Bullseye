@@ -14,7 +14,7 @@ import { inr, longDay, pct, weekday } from '@/lib/ui';
 const size = (v: number, digits = 2) => `${Math.abs(v).toFixed(digits)}%`;
 
 /** The first session a model made the calls for, where the record also holds calls of the one before it. */
-const FIRST_SESSION: Record<string, string> = { 'forecast-v4-h1': '2026-12-28' };
+const FIRST_SESSION: Record<string, string> = { 'forecast-v4-h1': '2026-12-28', 'forecast-v4.1-h1': '2026-12-28' };
 
 /** The record: every call of the last sessions and the totals behind it, good or bad. */
 export function Record({ first }: { first: Tonight }) {
@@ -63,9 +63,11 @@ function Totals({ record, failed }: { record: LiveRecord | null; failed: boolean
 /** How a call is counted, and what the older test found, bad runs included. */
 function Counted({ tested, since }: { tested: PlanStats | null; since: string | null }) {
   const cost = tested ? size(tested.cost * 100) : '0.15%';
+  const halves = Boolean(tested?.target_share && tested.target_share < 1);
   return (
     <p className="note">
-      Calls are fixed before the market opens and never changed after. A sell counts from the 9:15 open to its stop, its target or the close, less {cost} for costs. It is left out if the share opens more than 1% lower.
+      Calls are fixed before the market opens and never changed after. A sell counts from the 9:15 open to its stop, its target or the close, less {cost} for costs. It is left out if the share opens below the lowest price we named.
+      {halves && ' Since 1 January 2027 the target takes half of the shares and the rest goes on to the stop or the close; before that it took them all, and stood further away.'}
       {tested && (
         <>
           {' '}
@@ -89,6 +91,7 @@ function verdict(session: ScoredSession) {
 }
 
 const ENDED: Partial<{ [plan in NonNullable<GradedCall['plan']>]: string }> = { stopped: 'stopped', target: 'target hit' };
+const endOf = (call: GradedCall) => (call.plan ? `${ENDED[call.plan] ?? ''}${call.plan_rest === 'stopped' ? ', then stopped' : ''}` : '');
 
 /** What a call made as planned, or null if it could not be traded. */
 const madeBy = (call: GradedCall) => (call.plan !== 'skipped' && typeof call.plan_pct === 'number' ? call.plan_pct : null);
@@ -112,7 +115,7 @@ function Session({ session, names, span }: { session: ScoredSession; names: Reco
               <span className="nm">{names[call.symbol] ?? call.symbol}</span>
               <span className="mv">
                 {typeof move === 'number' ? `${move < 0 ? 'fell' : 'rose'} ${size(move, 1)}` : ''}
-                {call.plan && ENDED[call.plan] && <i>{ENDED[call.plan]}</i>}
+                {endOf(call) && <i>{endOf(call)}</i>}
               </span>
               <span className="bl">{made !== null && <i className={made >= 0 ? 'w' : 'l'} style={{ '--v': `${((Math.abs(made) / span) * 100).toFixed(1)}%` } as CSSProperties} />}</span>
               {made === null ? <span className="sk">not traded</span> : <b className={made >= 0 ? 'up' : 'dn'}>{pct(made, 1)}</b>}
