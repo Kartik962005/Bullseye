@@ -28,8 +28,11 @@ FULL_SESSION_SHARE = 0.9
 GONE_AFTER_DAYS = 14
 _OF_THE_DAY = ("change_pct", "today_open", "gap_pct", "vol_ratio", "latest_volume")
 _WRITE_TRIES = 4
-_cache: dict[str, Any] = {"ts": 0.0, "rows": []}
+# `ts`: when the copy was last known to be good; `read`: when the table was last read; `written`: its newest row then.
+_cache: dict[str, Any] = {"ts": 0.0, "rows": [], "read": 0.0, "written": None}
 _CACHE_TTL = 300
+# A company's own figures are saved without a new time, so the table is read again after a while whatever it says.
+_READ_AGAIN_AFTER = 3600
 
 
 def _clean_number(value: Any) -> float | None:
@@ -336,6 +339,28 @@ def read_stored(columns: str = "*", *, before: date | None = None) -> list[dict[
             return rows
 
 
+def _last_write() -> str | None:
+    """When a row of the table was last saved, as it is stored."""
+    response = supabase.table(SNAPSHOT_TABLE).select("updated_at").order("updated_at", desc=True).limit(1).execute()
+    rows = getattr(response, "data", None) or []
+    return str(rows[0]["updated_at"]) if rows else None
+
+
+def keep_fresh() -> None:
+    """Keep the copy in memory as new as the table, and read the whole of it only after a change, or once an hour.
+
+    It was read every four minutes, changed or not. That is 0.7 MB each time and 7 GB a month, where Supabase's
+    free plan has 5; and all those rows, thrown away and made again, left the small server's memory ever fuller.
+    """
+    if supabase is None:
+        return
+    now = time.time()
+    if _cache["rows"] and now - _cache["read"] < _READ_AGAIN_AFTER and _last_write() == _cache["written"]:
+        _cache["ts"] = now
+    else:
+        get_snapshot_rows(max_age_hours=None, force_refresh=True)
+
+
 def get_snapshot_rows(
     tickers: list[str] | None = None,
     *,
@@ -356,9 +381,9 @@ def get_snapshot_rows(
                     response = supabase.table(SNAPSHOT_TABLE).select("*").in_("ticker", clean[index:index + 100]).execute()
                     rows.extend(getattr(response, "data", None) or [])
             else:
+                written = _last_write()  # first, so that it never claims more than the rows show
                 rows = _trading_now(_with_derived_fields(read_stored()))
-                _cache["rows"] = rows
-                _cache["ts"] = now
+                _cache.update(rows=rows, ts=now, read=now, written=written)
             if tickers:
                 rows = _with_derived_fields(rows)
         except Exception as exc:
@@ -387,11 +412,10 @@ def is_snapshot_stale(max_age_hours: float = SNAPSHOT_STALE_HOURS) -> bool:
     if supabase is None:
         return True
     try:
-        response = supabase.table(SNAPSHOT_TABLE).select("updated_at").order("updated_at", desc=True).limit(1).execute()
-        rows = getattr(response, "data", None) or []
-        if not rows:
+        written = _last_write()
+        if written is None:
             return True
-        latest = datetime.fromisoformat(str(rows[0]["updated_at"]).replace("Z", "+00:00"))
+        latest = datetime.fromisoformat(written.replace("Z", "+00:00"))
         return (datetime.now(timezone.utc) - latest).total_seconds() > max_age_hours * 3600
     except Exception as exc:
         print(f"[Snapshot] Staleness check failed: {exc}")

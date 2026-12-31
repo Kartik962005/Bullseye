@@ -9,6 +9,7 @@ import pandas as pd
 from app.services import daily_trade_service as dts
 from app.services import data_service as ds
 from app.services import stock_snapshot_service as snap
+from tests.test_daily_snapshot import FakeSupabase
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -302,6 +303,28 @@ class PlanTargetGradingTests(unittest.TestCase):
             record = dts._live_forecast_record(1)
         self.assertEqual(record["since"], "2026-12-24")
         self.assertEqual([[call["symbol"] for call in session["calls"]] for session in record["sessions"]], [["S0"], ["S2"]])
+
+
+class PendingCallsTests(unittest.TestCase):
+    """Which calls still need a grade. By late 2026 more than a thousand had one, and one answer holds a thousand."""
+
+    def setUp(self):
+        calls = [{"id": f"call-{i}", "target_date": f"{date(2026, 12, 31) - timedelta(days=i // 9)}"} for i in range(1300)]
+        # The oldest first, as they were saved: the newest are the ones a cut answer leaves out.
+        graded = [{"stock_signal_id": call["id"], "outcome": "WIN"} for call in reversed(calls[9:])]
+        self.db = FakeSupabase(**{dts.SIGNALS_TABLE: calls, dts.OUTCOMES_TABLE: graded})
+
+    def pending(self, **more):
+        with mock.patch.object(dts, "supabase", self.db):
+            return dts._load_pending_signals("2026-12-31", **more)
+
+    def test_only_calls_without_a_grade_are_graded(self):
+        self.assertEqual([call["id"] for call in self.pending()], [f"call-{i}" for i in range(9)])
+
+    def test_nothing_is_left_after_that(self):
+        self.db.tables[dts.OUTCOMES_TABLE] += [{"stock_signal_id": f"call-{i}", "outcome": "LOSS"} for i in range(9)]
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len(self.pending(include_evaluated=True)), 500)
 
 
 class ScorecardRefreshTests(unittest.TestCase):

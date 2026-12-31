@@ -61,7 +61,7 @@ class FakeSupabase:
 class FakeQuery:
     def __init__(self, db, name):
         self.db, self.name = db, name
-        self.tests, self.head, self.span, self.write = [], False, None, None
+        self.tests, self.head, self.span, self.write, self.latest = [], False, None, None, None
 
     def select(self, *_columns, count=None, head=None):
         self.head = bool(head)
@@ -69,6 +69,14 @@ class FakeQuery:
 
     def eq(self, column, value):
         self.tests.append(lambda row: row.get(column) == value)
+        return self
+
+    def in_(self, column, values):
+        self.tests.append(lambda row: row.get(column) in values)
+        return self
+
+    def lte(self, column, value):
+        self.tests.append(lambda row: str(row.get(column) or "") <= value)
         return self
 
     def gte(self, column, value):
@@ -80,7 +88,12 @@ class FakeQuery:
         return self
 
     def order(self, column, desc=False):
-        return self  # the rows are kept in order
+        self.latest = column if desc else None  # the rows are kept in order
+        return self
+
+    def limit(self, count):
+        self.span = slice(count)
+        return self
 
     def range(self, first, last):
         self.span = slice(first, last + 1)
@@ -106,7 +119,10 @@ class FakeQuery:
         stored = self.db.tables.setdefault(self.name, [])
         found = [row for row in stored if all(test(row) for test in self.tests)]
         if self.write is None:
-            return SimpleNamespace(data=[] if self.head else found[self.span or slice(None)], count=len(found))
+            if self.latest:
+                found.sort(key=lambda row: str(row.get(self.latest) or ""), reverse=True)
+            shown = found[self.span or slice(None)][:1000]  # one answer holds no more, whatever was asked
+            return SimpleNamespace(data=[] if self.head else [dict(row) for row in shown], count=len(found))
         if self.db.failures:
             self.db.failures -= 1
             raise self.db.error
@@ -324,6 +340,74 @@ class ReadStoredTests(unittest.TestCase):
         with mock.patch.object(snap, "supabase", FakeSupabase(stock_snapshot=rows("2026-12-24", older="2026-12-23"))):
             self.assertEqual(len(snap.read_stored()), 100)
             self.assertEqual([row["ticker"] for row in snap.read_stored(before=date(2026, 12, 24))], ["S98.NS", "S99.NS"])
+
+
+class KeepFreshTests(unittest.TestCase):
+    """The copy in memory. The whole table is 0.7 MB on its way to the server, so it is read again for a reason only."""
+
+    def setUp(self):
+        self.db = FakeSupabase(stock_snapshot=rows("2026-12-31", share=1, updated_at="2026-12-31T10:45:00+00:00"))
+        self.clock, self.reads, self.meanwhile = 1_000_000.0, 0, lambda: None
+        read_stored = snap.read_stored
+
+        def counted():
+            self.reads += 1
+            found = read_stored()
+            self.meanwhile()
+            return found
+
+        for patched in (mock.patch.object(snap, "supabase", self.db),
+                        mock.patch.object(snap, "_cache", {"ts": 0.0, "rows": [], "read": 0.0, "written": None}),
+                        mock.patch.object(snap, "read_stored", counted),
+                        mock.patch.object(snap.time, "time", lambda: self.clock)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def look(self, minutes=4):
+        """The server's look every four minutes, and what a visitor's question then finds."""
+        self.clock += minutes * 60
+        snap.keep_fresh()
+        return {row["symbol"]: row for row in snap.get_snapshot_rows(max_age_hours=None)}
+
+    def save(self, **values):
+        self.db.tables["stock_snapshot"][0].update(values)
+
+    def test_a_table_nobody_wrote_to_is_read_once(self):
+        for _ in range(10):
+            self.assertEqual(len(self.look()), 100)
+        self.assertEqual(self.reads, 1)
+
+    def test_new_prices_are_there_at_the_next_look(self):
+        self.look()
+        self.save(price=123.0, updated_at="2026-12-31T10:52:00+00:00")
+        self.assertEqual(self.look()["S0"]["price"], 123.0)
+        self.assertEqual(self.reads, 2)
+
+    def test_figures_saved_without_a_new_time_come_within_the_hour(self):
+        self.look()
+        self.save(sector="Banks")
+        self.assertEqual(self.look(56)["S0"]["sector"], "Energy")
+        self.assertEqual(self.look()["S0"]["sector"], "Banks")
+
+    def test_a_price_saved_while_the_table_is_read_is_not_missed(self):
+        self.meanwhile = lambda: self.save(price=123.0, updated_at="2026-12-31T10:46:00+00:00") if self.reads == 1 else None
+        self.look()
+        self.assertEqual(self.look()["S0"]["price"], 123.0)
+        self.assertEqual(self.reads, 2)
+
+    def test_after_its_own_writes_the_server_reads_again(self):
+        self.look()
+        with mock.patch.dict("os.environ", {"SUPABASE_SERVICE_ROLE_KEY": "x"}):
+            snap.upsert_snapshot_rows([{**STOCKS[0], "price": 123.0, "updated_at": "2026-12-31T10:50:00+00:00"}])
+        self.assertEqual({row["symbol"]: row for row in snap.get_snapshot_rows(max_age_hours=None)}["S0"]["price"], 123.0)
+
+    def test_without_a_connection_the_copy_stays(self):
+        self.look()
+        with mock.patch.object(snap, "_last_write", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            snap.keep_fresh()
+        self.assertEqual(len(snap.get_snapshot_rows(max_age_hours=None)), 100)
+        with mock.patch.object(snap, "supabase", None):
+            snap.keep_fresh()
 
 
 class ListedCompaniesTests(BuildRun):

@@ -1784,19 +1784,8 @@ def _live_forecast_record(horizon: int, limit: int = 3000) -> dict[str, Any] | N
             if tags.index(row["model_version"]) == newest[row["target_date"]]:
                 unique.setdefault((row["target_date"], row["symbol"], row["direction"]), row)
         by_id = {row["id"]: row for row in unique.values()}
-        ids = list(by_id)
-        outcomes: list[dict[str, Any]] = []
-        # A few ids per request: a long id list does not fit in one URL.
-        for start in range(0, len(ids), 80):
-            response = (
-                supabase.table(OUTCOMES_TABLE)
-                .select("stock_signal_id,outcome,realized_r,notes")
-                .in_("stock_signal_id", ids[start:start + 80])
-                .execute()
-            )
-            outcomes.extend(getattr(response, "data", None) or [])
         graded = []
-        for outcome in outcomes:
+        for outcome in _outcomes_of(list(by_id), "stock_signal_id,outcome,realized_r,notes"):
             if outcome.get("outcome") not in {"WIN", "LOSS"}:
                 continue
             signal = by_id[outcome["stock_signal_id"]]
@@ -2536,6 +2525,17 @@ def _archive_news(day: date) -> dict[str, Any]:
     return result
 
 
+def _outcomes_of(signal_ids: list[str], columns: str) -> list[dict[str, Any]]:
+    """The recorded outcomes of these signals, asked for by id and a few at a time: a long list of ids does not fit
+    in one URL, and an answer stops at 1,000 rows. Past that many outcomes, a plain read of the table made 230 old
+    calls look ungraded, and they were graded again every evening and after every restart."""
+    found: list[dict[str, Any]] = []
+    for start in range(0, len(signal_ids), 80):
+        response = supabase.table(OUTCOMES_TABLE).select(columns).in_("stock_signal_id", signal_ids[start:start + 80]).execute()
+        found.extend(getattr(response, "data", None) or [])
+    return found
+
+
 def _load_pending_signals(target_day: str, *, include_evaluated: bool = False) -> list[dict[str, Any]]:
     """Every signal whose target date has passed and has no recorded outcome.
 
@@ -2559,14 +2559,9 @@ def _load_pending_signals(target_day: str, *, include_evaluated: bool = False) -
                 .execute()
             )
             all_signals = getattr(response, "data", None) or []
-            outcomes = (
-                supabase.table(OUTCOMES_TABLE)
-                .select("stock_signal_id")
-                .execute()
-            )
-            processed = {row["stock_signal_id"] for row in getattr(outcomes, "data", None) or []}
             if include_evaluated:
                 return all_signals
+            processed = {row["stock_signal_id"] for row in _outcomes_of([signal["id"] for signal in all_signals], "stock_signal_id")}
             return [signal for signal in all_signals if signal["id"] not in processed]
         except Exception as exc:
             if not (_should_use_memory_fallback(exc, SIGNALS_TABLE) or _should_use_memory_fallback(exc, OUTCOMES_TABLE)):

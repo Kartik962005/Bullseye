@@ -1,3 +1,4 @@
+import ctypes
 import os
 
 # Render's free instance gets a tenth of one CPU. Math libraries otherwise start
@@ -5,6 +6,21 @@ import os
 # and no speed on the one share there is. Has to run before numpy is imported.
 for _threads in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_threads, "1")
+
+
+def _share_memory_pools() -> None:
+    """Linux gives a thread a pool of memory of its own and keeps in it what was freed there. This server has
+    dozens of threads, and its memory crept from 300 to 440 MB in two days (the limit is 512). Python runs one
+    thread at a time, so two pools will do; and a block over 256 KB goes back to the system when it is freed."""
+    try:
+        mallopt = ctypes.CDLL("libc.so.6").mallopt
+    except (OSError, AttributeError):
+        return  # Windows and macOS have other ways
+    mallopt(-8, 2)  # M_ARENA_MAX
+    mallopt(-3, 256 * 1024)  # M_MMAP_THRESHOLD
+
+
+_share_memory_pools()  # before the first thread starts
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
@@ -69,7 +85,7 @@ from app.services.ask_ai_history_service import (
     list_conversations,
     save_turn,
 )
-from app.services.stock_snapshot_service import enrich_metric_rows, get_snapshot_rows, is_snapshot_stale, sector_peer_comparison
+from app.services.stock_snapshot_service import enrich_metric_rows, is_snapshot_stale, keep_fresh, sector_peer_comparison
 from app.services.strategy_engine import DISCLAIMER as STRATEGY_DISCLAIMER, backtest_nl_strategy
 from app.services.strategy_store import (
     create_strategy as create_ai_strategy,
@@ -202,7 +218,7 @@ async def start_stock_snapshot_refresh():
 
 @app.on_event("startup")
 async def keep_snapshot_warm():
-    """Reload the snapshot table into memory before its 5-minute cache expires.
+    """Look whether the snapshot table has changed before its 5-minute cache expires.
 
     Screens, every stock-AI answer and the price cache's holiday check read it;
     a cold load is three Supabase pages plus derivation, several seconds on a
@@ -211,9 +227,7 @@ async def keep_snapshot_warm():
     async def loop():
         while True:
             try:
-                await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: get_snapshot_rows(max_age_hours=None, force_refresh=True)
-                )
+                await asyncio.to_thread(keep_fresh)
             except Exception as exc:  # noqa: BLE001
                 print(f"[Snapshot] warm reload failed: {exc}")
             await asyncio.sleep(240)
