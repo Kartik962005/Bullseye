@@ -190,6 +190,72 @@ class PlanTargetGradingTests(unittest.TestCase):
         self.assertAlmostEqual(result["plan_target"], 97.485, places=1)
         self.assertEqual(dts._plan_result(self.forecast, {"open": 100.0, **day})["plan"], "held")  # 97.00 not reached
 
+    def test_half_goes_at_the_target_and_the_rest_at_the_close(self):
+        half = {"reference_close": 100.0, "plan": {"skip_gap": 0.012, "stop_pct": 0.028, "target_pct": 0.02, "target_share": 0.5}}
+        result = dts._plan_result(half, {"open": 100.0, "high": 101.0, "low": 97.5, "close": 99.0})
+        self.assertEqual(result["plan"], "target")
+        self.assertAlmostEqual(result["plan_pct"], 1.35)  # half of 2% and half of 1%, less costs
+        self.assertNotIn("plan_rest", result)
+        # The half that is left can give the gain back again.
+        self.assertAlmostEqual(dts._plan_result(half, {"open": 100.0, "high": 101.6, "low": 97.5, "close": 101.5})["plan_pct"], 0.1)
+        # A target that was not reached changes nothing: all of it goes at the close.
+        self.assertAlmostEqual(dts._plan_result(half, {"open": 100.0, "high": 101.0, "low": 98.5, "close": 99.0})["plan_pct"], 0.85)
+
+    def test_a_day_that_touched_both_goes_by_what_came_first(self):
+        half = {"reference_close": 100.0, "plan": {"skip_gap": 0.012, "stop_pct": 0.028, "target_pct": 0.02, "target_share": 0.5}}
+        both = {"open": 100.0, "high": 103.0, "low": 97.5, "close": 99.0}
+        asked = []
+
+        def first(answer):
+            return lambda stop, target: asked.append((round(stop, 2), round(target, 2))) or answer
+
+        result = dts._plan_result(half, both, first("target"))
+        self.assertEqual((result["plan"], result["plan_rest"]), ("target", "stopped"))
+        self.assertAlmostEqual(result["plan_pct"], -0.55)  # half of +2%, half of -2.8%, less costs
+        for answer in ("stop", None):  # where the 15-minute bars can't tell, the worse of the two counts
+            result = dts._plan_result(half, both, first(answer))
+            self.assertEqual(result["plan"], "stopped")
+            self.assertAlmostEqual(result["plan_pct"], -2.95)
+            self.assertNotIn("plan_rest", result)
+        self.assertEqual(asked, [(102.8, 98.0)] * 3)
+        # A day that touched one of them needs no answer.
+        dts._plan_result(half, {**both, "high": 101.0}, first("stop"))
+        dts._plan_result(half, {**both, "low": 99.0}, first("stop"))
+        self.assertEqual(len(asked), 3)
+        # A plan of the old kind closed all of it at the target.
+        result = dts._plan_result(self.forecast, {"open": 100.0, "high": 103.2, "low": 96.0, "close": 98.0}, first("target"))
+        self.assertEqual(result["plan"], "target")
+        self.assertAlmostEqual(result["plan_pct"], 2.85)
+        self.assertNotIn("plan_rest", result)
+
+    def test_the_first_price_touched_is_read_from_15_minute_bars(self):
+        def bars(*highs_and_lows):
+            return pd.DataFrame(highs_and_lows, columns=["high", "low"])
+
+        for rows, expected in (
+            (bars((101, 99.5), (101, 97.9), (103, 99)), "target"),
+            (bars((101, 99.5), (102.9, 99), (101, 97)), "stop"),
+            (bars((101, 99.5), (103, 97), (101, 97)), None),  # both inside one bar
+            (bars((101, 99.5), (101, 99)), None),
+            (None, None),
+        ):
+            with mock.patch.object(dts, "_intraday_rows", return_value=rows) as asked:
+                self.assertEqual(dts._first_touched("X.NS", date(2027, 1, 1), 102.8, 98.0), expected)
+            asked.assert_called_once_with("X.NS", date(2027, 1, 1))
+
+    def test_a_graded_sell_looks_up_its_own_share_and_day(self):
+        half = {"reference_close": 100.0, "plan": {"skip_gap": 0.012, "stop_pct": 0.028, "target_pct": 0.02, "target_share": 0.5}}
+        signal = {"symbol": "YESBANK", "direction": "SELL", "explanation_json": {"forecast": half}}
+        bar = {"date": pd.Timestamp("2027-01-01"), "open": 100.0, "high": 103.0, "low": 97.5, "close": 99.0}
+        with mock.patch.object(dts, "_first_touched", return_value="target") as asked:
+            graded = dts._grade_forecast(signal, [bar], 1, benchmark_move=0.001)
+        self.assertEqual(asked.call_args.args[:2], ("YESBANK.NS", date(2027, 1, 1)))
+        self.assertEqual((graded["plan"], graded["plan_rest"]), ("target", "stopped"))
+        self.assertIn("plan_rest", dts._OUTCOME_NOTE_KEYS)  # or the record would lose it
+        # Without a date there is nothing to look up, and the stop counts.
+        graded = dts._grade_forecast(signal, [{k: v for k, v in bar.items() if k != "date"}], 1, benchmark_move=0.001)
+        self.assertEqual(graded["plan"], "stopped")
+
     def test_plans_without_a_target_ignore_the_low(self):
         plain = {"reference_close": 100.0, "plan": {"skip_gap": 0.01, "stop_pct": 0.03}}
         result = dts._plan_result(plain, {"open": 100.0, "high": 101.0, "low": 90.0, "close": 99.0})

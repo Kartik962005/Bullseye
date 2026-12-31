@@ -114,6 +114,16 @@ def _pretty(iso: Any) -> str:
         return str(iso or "")
 
 
+def _the_close(day: Any) -> str:
+    """"Thursday's close". The mail is read the evening before and again the next morning, so "yesterday" would mean two days."""
+    from datetime import date as _date
+
+    try:
+        return f"{_date.fromisoformat(str(day)[:10]):%A}'s close"
+    except (TypeError, ValueError):
+        return "the last close"
+
+
 def _side_heading(label: str, caption: str | None = None) -> str:
     return (
         f"<p style='margin:18px 0 8px;font-family:{theme.FONT};font-size:12px;font-weight:700;letter-spacing:1px;"
@@ -126,13 +136,15 @@ def _side_heading(label: str, caption: str | None = None) -> str:
     )
 
 
-def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str, str]:
+def _forecast_card(signal: dict[str, Any], *, digest: bool = False, close_day: str | None = None) -> tuple[str, str]:
     """One forecast call as an email card and as plain text.
 
-    A sell with the tested plan shows the order to place: entry, the level to
-    skip it at, the stop-loss, the target and the exit. In the evening email (digest) every
-    other call shows its entry, a stop at the 1-in-10 bad case and its exit, with
-    no invented target; the older layout showed the likely range instead.
+    A sell with the tested plan shows the orders to place: the limit to sell with,
+    the stop-loss, the target and when to buy back the rest, then how much the share
+    usually moves, so nobody reads the target as a forecast. In the evening email
+    (digest) every other call shows its entry, a stop at the 1-in-10 bad case and its
+    exit, with no invented target; the older layout showed the likely range instead.
+    `close_day` is the session whose close the prices are counted from.
     """
     symbol = str(signal["symbol"])
     direction = str(signal["direction"])
@@ -146,7 +158,7 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
     buy = direction == "BUY"
     chance = float(forecast.get("p_call", forecast["p_beat"] if buy else 1 - forecast["p_beat"]))
     label = "BUY" if buy else "SELL"
-    odds = f"{round(chance * 100)}% to {'beat' if buy else 'lag'} the market"
+    odds = f"{round(chance * 100)}% chance it {'beats' if buy else 'trails'} the market"
     last = f"{float(forecast['reference_close']):,.2f}"
     tested = forecast.get("tested") or {}
     rate = tested.get("call_rate", tested.get("actual_beat_rate"))
@@ -162,29 +174,27 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
     exit_move = f"{_signed_pct(against)} from the open" if (against < 0) == buy else "outside the range"
     trade = forecast.get("plan")
     target_pct = float((trade or {}).get("target_pct") or 0.0)
+    page = ""
     if trade:
-        # The tested intraday sell plan, priced from yesterday's close.
+        # The tested intraday sell plan, priced from the last close.
         stop_pct = float(trade["stop_pct"])
-        exit_cell = (
-            f"Buy back at {_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%), else by 3:15 PM"
-            if target_pct > 0
-            else "No target; buy back by 3:15 PM"
-        )
+        in_part = target_pct > 0 and float(trade.get("target_share") or 1.0) < 1
         plan = [
-            ("Entry", "Limit sell, 9:00 to 9:08 AM"),
-            ("Limit (skip if it opens below)", _order_price(float(trade["skip_below"]))),
+            ("Sell at the open", f"Limit {_order_price(float(trade['skip_below']))}"),
             ("Stop-loss", f"{_order_price(float(trade['stop_price']))} (+{stop_pct * 100:.1f}%)"),
-            ("Target and exit", exit_cell),
+            ("Target (half)" if in_part else "Target",
+             f"{_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%)" if target_pct > 0 else "None"),
+            ("Other half" if in_part else "Otherwise" if target_pct > 0 else "Exit", "Out by 3:15 PM"),
         ]
-        keep = (
-            f"keep the stop {stop_pct * 100:.1f}% above it and the target {target_pct * 100:.1f}% below it"
-            if target_pct > 0
-            else f"keep the stop {stop_pct * 100:.1f}% above it"
-        )
+        levels = f"the stop {stop_pct * 100:.1f}% above it" + (f" and the target {target_pct * 100:.1f}% below it" if target_pct > 0 else "")
+        usual, by_close = trade.get("day_range"), trade.get("usual_close_pct")
         evidence = (
-            f"Yesterday's close {_order_price(float(forecast['reference_close']))}. If you sell at another price, "
-            f"{keep}. {evidence}"
-        ).strip()
+            f"On a usual day this share moves about {float(usual) * 100:.1f}% between its lowest and highest price, and a call "
+            f"like this typically closes about {float(by_close) * 100:.1f}% below its open. " if usual and by_close else ""
+        ) + (
+            f"The prices above are for an opening at {_the_close(close_day)}, ₹{last}. If your sell fills at another price, set {levels}."
+        )
+        page = f"{theme.SITE_URL}/stock/{symbol}.NS"
     elif digest:
         # No plan was tested for this call, so no profit target is invented: the
         # stop is the 1-in-10 bad case from the open, priced from the last close.
@@ -197,7 +207,7 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
             ("Right in testing", f"{round(rate * 100)}%" if rate is not None else "n/a"),
         ]
         evidence = (
-            f"Yesterday's close {_order_price(float(forecast['reference_close']))}. If it opens elsewhere, keep the stop "
+            f"Counted from {_the_close(close_day)}, ₹{last}. If it opens elsewhere, keep the stop "
             f"{abs(against) * 100:.1f}% {'below' if buy else 'above'} your price. {evidence}"
         ).strip()
     else:
@@ -221,16 +231,17 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
         "<table role='presentation' width='100%' style='border-collapse:collapse'><tr>"
         "<td style='vertical-align:top'>"
         f"<div style='font-family:{theme.FONT};font-size:19px;font-weight:700;letter-spacing:-0.3px;color:{theme.INK}'>{escape(symbol)}</div>"
-        f"<div style='font-family:{theme.FONT};font-size:13px;color:{theme.MUTED}'>{escape(company_name)}</div>"
+        f"<div style='font-family:{theme.FONT};font-size:13px;line-height:1.5;color:{theme.MUTED}'>{escape(company_name)}<br>{escape(odds)}</div>"
         "</td>"
         "<td style='vertical-align:top;text-align:right'>"
         f"{theme.pill(label, 'up' if buy else 'down')}"
-        f"<div style='margin-top:6px'>{theme.pill(odds)}</div>"
         "</td></tr></table>"
         "<div style='height:14px'></div>"
         + theme.metric_grid(plan)
         + f"<p style='margin:0 0 10px;font-family:{theme.FONT};font-size:13px;line-height:1.55;color:{theme.MUTED}'>"
-        f"{escape(why)}. {escape(evidence)}</p>"
+        f"{escape(why)}. {escape(evidence)}"
+        + (f" <a href='{escape(page)}' style='color:{theme.INK}'>Its page</a> shows them for the real opening price once the market is open." if page else "")
+        + "</p>"
         + (
             f"<p style='margin:0 0 10px;font-family:{theme.FONT};font-size:12.5px;line-height:1.55;color:{theme.FAINT}'>{escape(news_line)}</p>"
             if news_line
@@ -239,21 +250,13 @@ def _forecast_card(signal: dict[str, Any], *, digest: bool = False) -> tuple[str
         + "</td></tr></table>"
     )
     if trade:
-        order = (
-            f"Limit sell at {_order_price(float(trade['skip_below']))}, 9:00 to 9:08 AM (skip it if it opens lower); "
-            f"stop-loss {_order_price(float(trade['stop_price']))} "
-            f"(+{float(trade['stop_pct']) * 100:.1f}%); "
-            + (
-                f"target {_order_price(float(trade['target_price']))} (−{target_pct * 100:.1f}%), else buy back by 3:15 PM"
-                if target_pct > 0
-                else "no target, buy back by 3:15 PM"
-            )
-        )
+        order = "; ".join(f"{name}: {value}" for name, value in plan)
     elif digest:
         order = "; ".join(f"{name}: {value}" for name, value in plan[:3])
     else:
         order = f"Last close {last}; likely move from the open {_signed_pct(q10)} to {_signed_pct(q90)}; exit if it moves {exit_move}"
-    text = f"{symbol} {label}: {odds}\n{order}\n{why}. {evidence}\n" + (f"{news_line}\n" if news_line else "")
+    shown = f" Its page shows them for the real opening price once the market is open: {page}" if page else ""
+    text = f"{symbol} {label}: {odds}\n{order}\n{why}. {evidence}{shown}\n" + (f"{news_line}\n" if news_line else "")
     return html, text
 
 
@@ -384,8 +387,8 @@ def build_signal_email(
         "a SELL (intraday only) is one most likely to lag it. Only calls at a strength that held up in testing are sent, "
         "and some will still miss. "
         + (
-            f"{_SELL_ORDER_NOTE} "
-            + (plan_note or "Each sell comes with the plan it was tested on: entry, a level to skip it at, a stop-loss, a target and the exit.")
+            " ".join(f"{when}: {what[0].lower()}{what[1:]}" for when, what in _SELL_STEPS)
+            + (f" {plan_note}" if plan_note else "")
             if has_plan
             else "Moves are measured from the open; the likely range held 8 in 10 outcomes in testing, "
             "and the exit line is its 1-in-10 bad case."
@@ -457,10 +460,15 @@ _COUNT_WORD = {1: "intraday", 3: "3-day", 5: "5-day"}
 # limit orders until entry closes at random between 9:08 and 9:10. A limit at the
 # skip price fills at the open, or stays unfilled if the stock opens lower. The
 # first trade after 9:15 was about 0.1% under the official open (Oct to Dec 2026).
-_SELL_ORDER_NOTE = (
-    "Place each sell as an intraday (MIS) limit order at the limit shown, from 9:00 to 9:08 AM, or the evening before "
-    "as an after-market order if your broker takes them. It fills at the opening price, not at the limit. If the stock "
-    "opens below the limit, skip it: the order stays unfilled, so cancel it at 9:15."
+_SELL_STEPS = (
+    ("From 9:00 to 9:08 AM",
+     "Sell as an intraday (MIS) limit order at the limit shown, or place it the evening before as an after-market order if your "
+     "broker takes them. It fills at the opening price, not at the limit. If the share opens below the limit, skip it: the "
+     "order stays unfilled, so cancel it at 9:15."),
+    ("Once it has filled",
+     "Place a stop-loss order to buy back all of it, and a limit order to buy back half at the target. When the target fills, "
+     "cut the stop-loss to the half that is left. If you sold a single share, leave the target out."),
+    ("By 3:15 PM", "Buy back what is left, before brokers square off intraday trades."),
 )
 # A risk level is how much of the capital one stop-out may cost; the calls are the same at every level.
 _RISK_SHARE = {"Conservative": 0.5, "Balanced": 1.0, "Aggressive": 2.0}
@@ -483,6 +491,21 @@ def _note_box(text: str) -> str:
     )
 
 
+def _titled_box(title: str, text: str) -> str:
+    return (
+        f"<div style='margin:0 0 14px;padding:14px 16px;border-radius:14px;background:{theme.WASH};font-family:{theme.FONT}'>"
+        f"<div style='font-size:14px;font-weight:700;color:{theme.INK}'>{escape(title)}</div>"
+        f"<div style='margin-top:4px;font-size:13.5px;line-height:1.6;color:{theme.INK}'>{escape(text)}</div></div>"
+    )
+
+
+def _step(when: str, what: str) -> str:
+    return (
+        f"<p style='margin:0 0 10px;font-family:{theme.FONT};font-size:13px;line-height:1.6;color:{theme.MUTED}'>"
+        f"<strong style='color:{theme.INK}'>{escape(when)}.</strong> {escape(what)}</p>"
+    )
+
+
 def _muted(text: str, margin: str = "0 0 12px") -> str:
     return (
         f"<p style='margin:{margin};font-family:{theme.FONT};font-size:13px;line-height:1.6;color:{theme.MUTED}'>"
@@ -499,15 +522,37 @@ def _section_heading(title: str, window: str) -> str:
     )
 
 
-def _plan_word(call: dict[str, Any]) -> str:
-    """How the printed sell plan did on a graded call, in a few words."""
-    plan, pct = call.get("plan"), call.get("plan_pct")
-    if plan == "skipped":
-        return "plan skipped it"
-    if plan in {"held", "stopped", "target"} and isinstance(pct, (int, float)):
-        word = {"stopped": "stopped out", "target": "hit target", "held": "plan"}[plan]
-        return f"{word} {_signed_pct(pct / 100)}"
-    return ""
+def _gain(pct: float) -> str:
+    """"made 0.6%", "lost 1.5%", "came out even"."""
+    if abs(pct) < 0.05:
+        return "came out even"
+    return f"{'made' if pct > 0 else 'lost'} {abs(pct):.1f}%"
+
+
+def _what_happened(call: dict[str, Any]) -> str:
+    """One graded call in plain words: how the trade ended, and where the share closed."""
+    move = call.get("move_pct")
+    closed = ""
+    if isinstance(move, (int, float)):
+        closed = f"closed {abs(move):.1f}% {'above' if move > 0 else 'below'} its open" if abs(move) >= 0.05 else "closed where it opened"
+    ended = {
+        "stopped": "hit the stop-loss",
+        "target": "reached the target, then the stop-loss" if call.get("plan_rest") == "stopped" else "reached the target",
+        "skipped": "opened too low, so it was not sold",
+    }.get(str(call.get("plan")), "")
+    story = "; ".join(part for part in (ended, closed) if part)
+    return f"{story[0].upper()}{story[1:]}." if story else ""
+
+
+def _result(call: dict[str, Any]) -> tuple[str, str]:
+    """What the trade made, or for a call without one whether it was right, and its colour."""
+    pct = call.get("plan_pct")
+    if call.get("plan") == "skipped":
+        return "No trade", theme.MUTED
+    if call.get("plan") and isinstance(pct, (int, float)):
+        return _signed_pct(pct / 100).replace("-", "−"), (theme.UP if pct > 0 else theme.DOWN)[0]
+    ok = call.get("moved") if call.get("moved") is not None else call.get("right")
+    return ("Right", theme.UP[0]) if ok else ("Missed", theme.DOWN[0])
 
 
 def _scorecard(record: dict[str, Any] | None) -> tuple[str, str]:
@@ -516,8 +561,9 @@ def _scorecard(record: dict[str, Any] | None) -> tuple[str, str]:
     sessions = record.get("sessions") or ([record["latest"]] if record.get("latest") else [])
     if not sessions:
         return "", ""
-    html = [_section_heading("How recent calls did", "Every published call, right or wrong. Moves run from the open to the close.")]
-    text = ["HOW RECENT CALLS DID"]
+    intro = "Every published call, right or wrong. The number on the right is what the trade made or lost, after costs."
+    html = [_section_heading("How recent calls did", intro)]
+    text = ["HOW RECENT CALLS DID", intro]
     for session in sessions:
         calls = session.get("calls") or []
         sells = [c for c in calls if c.get("direction") == "SELL"]
@@ -528,52 +574,49 @@ def _scorecard(record: dict[str, Any] | None) -> tuple[str, str]:
         if buys:
             parts.append(f"{sum(1 for c in buys if c.get('moved'))} of {len(buys)} buys rose")
         if isinstance(session.get("plan_avg_pct"), (int, float)):
-            parts.append(f"the sell plan averaged {_signed_pct(session['plan_avg_pct'] / 100)} a trade")
+            result = _gain(session["plan_avg_pct"])
+            parts.append(f"the trades {result}" + ("" if result.startswith("came") else " on average"))
         headline = f"{_pretty(session.get('date'))}: {', '.join(parts)}" if parts else _pretty(session.get("date"))
         text.append(headline)
         rows = []
         for call in calls:
-            ok = call.get("moved") if call.get("moved") is not None else call.get("right")
-            move = call.get("move_pct")
-            moved = _signed_pct(move / 100) if isinstance(move, (int, float)) else ""
-            tone = theme.UP if call.get("direction") == "BUY" else theme.DOWN
+            side = "" if call.get("direction") == "SELL" else f" {str(call.get('direction')).lower()}"
+            result, colour = _result(call)
             rows.append(
                 "<tr>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:11px;font-weight:700;color:{tone[0]}'>"
-                f"{escape(str(call.get('direction')))}</td>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:13px;color:{theme.INK}'>{escape(str(call.get('symbol')))}</td>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:13px;color:{theme.INK};text-align:right'>{moved}</td>"
-                f"<td style='padding:5px 8px 5px 0;font-family:{theme.FONT};font-size:12px;color:{theme.MUTED};text-align:right'>"
-                f"{escape(_plan_word(call))}</td>"
-                f"<td style='padding:5px 0;font-family:{theme.FONT};font-size:12px;font-weight:600;text-align:right;"
-                f"color:{(theme.UP if ok else theme.DOWN)[0]}'>{'Right' if ok else 'Missed'}</td>"
+                f"<td style='padding:7px 12px 7px 0;border-top:1px solid {theme.LINE};font-family:{theme.FONT};font-size:14px;color:{theme.INK}'>"
+                f"<strong>{escape(str(call.get('symbol')))}</strong>{escape(side)}"
+                f"<div style='margin-top:1px;font-size:13px;line-height:1.5;color:{theme.MUTED}'>{escape(_what_happened(call))}</div></td>"
+                f"<td style='padding:7px 0;border-top:1px solid {theme.LINE};font-family:{theme.FONT};font-size:14px;font-weight:700;"
+                f"text-align:right;vertical-align:top;white-space:nowrap;color:{colour}'>{escape(result)}</td>"
                 "</tr>"
             )
-            text.append(f"  {call.get('direction')} {call.get('symbol')} {moved} {_plan_word(call)} {'right' if ok else 'missed'}".replace("  ", " ").rstrip())
+            text.append(f"  {call.get('symbol')}{side}: {_what_happened(call)} {result}")
         html.append(
-            f"<div style='margin:14px 0 4px;font-family:{theme.FONT};font-size:13px;font-weight:600;color:{theme.INK}'>{escape(headline)}</div>"
+            f"<div style='margin:18px 0 8px;font-family:{theme.FONT};font-size:14px;font-weight:600;color:{theme.INK}'>{escape(headline)}</div>"
             f"<table role='presentation' width='100%' style='border-collapse:collapse'>{''.join(rows)}</table>"
         )
     totals = []
-    for side, moved_word, versus in (("sell", "fell", "lagged"), ("buy", "rose", "beat")):
+    for side, moved_word, versus in (("sell", "fell", "worse"), ("buy", "rose", "better")):
         stats = record.get(side) or {}
         if stats.get("calls"):
             known = stats.get("moved_calls") or stats["calls"]
             totals.append(
                 f"{stats.get('moved', 0)} of {known} {side}s {moved_word} ({round(100 * stats.get('moved', 0) / known)}%) "
-                f"and {stats.get('right', 0)} of {stats['calls']} {versus} the market"
+                f"and {stats.get('right', 0)} of {stats['calls']} did {versus} than the market"
             )
     plan = record.get("plan") or {}
     if plan.get("taken") and isinstance(plan.get("avg_pct"), (int, float)):
-        targets = f", {plan['targets']} reached the target" if plan.get("targets") else ""
+        result = _gain(plan["avg_pct"])
         totals.append(
-            f"following the sell plan, {plan['taken']} trades were taken, {plan.get('stopped', 0)} stopped out{targets} and "
-            f"{plan.get('skipped', 0)} skipped, averaging {_signed_pct(plan['avg_pct'] / 100)} a trade after costs"
+            f"placed as the email said, {plan['taken']} trades {result}{'' if result.startswith('came') else ' each on average'} after costs"
+            f" ({plan.get('stopped', 0)} hit the stop-loss, {plan.get('targets') or 0} reached the target), and "
+            f"{plan.get('skipped', 0)} opened too low and {'was' if plan.get('skipped') == 1 else 'were'} left out"
         )
     if totals:
         joined = "; ".join(totals)
         line = f"Since {_pretty(record['since'])}: {joined}." if record.get("since") else f"{joined[0].upper()}{joined[1:]}."
-        html.append(_muted(line, "14px 0 0"))
+        html.append(_muted(line, "16px 0 0"))
         text.append(line)
     return "".join(html), "\n".join(text) + "\n"
 
@@ -610,7 +653,7 @@ def build_daily_digest_email(
             title = f"{_HORIZON_TITLE[1]} · {pretty_date}"
             planned = not item.get("withheld") and any(s["explanation_json"]["forecast"].get("plan") for s in signals)
             window = (
-                f"{_SELL_ORDER_NOTE} Buy back by 3:15 PM, before brokers square off intraday trades."
+                "Sold at the open and bought back the same day. How to place the orders is below the calls."
                 if planned
                 else "Enter at the 9:15 AM open and close out by 3:15 PM, before brokers square off intraday trades."
             )
@@ -634,17 +677,24 @@ def build_daily_digest_email(
             mine = sorted((s for s in signals if s.get("direction") == side.upper()), key=lambda s: s.get("signal_rank") or 0)
             counts.append((horizon, side, len(mine)))
             label = f"{'Sell' if side == 'sell' else 'Buy'} calls ({len(mine)})"
-            body_html.append(_side_heading(label, captions.get(side)))
-            body_text.append(label.upper() + (f"\n{captions[side]}" if captions.get(side) else ""))
-            if side == "sell" and horizon == 1:
-                guide = " ".join(part for part in (plan_note, _sizing_note(risk_level)) if part)
-                body_html.append(_muted(guide))
-                body_text.append(guide)
+            shorts = side == "sell" and horizon == 1
+            # What to expect says more than the caption, and says it of real calls too.
+            caption = None if shorts and plan_note else captions.get(side)
+            body_html.append(_side_heading(label, caption))
+            body_text.append(label.upper() + (f"\n{caption}" if caption else ""))
+            if shorts and plan_note:
+                body_html.append(_titled_box("What to expect", plan_note))
+                body_text.append(f"WHAT TO EXPECT\n{plan_note}\n")
             for signal in mine:
                 has_target = has_target or bool((((signal.get("explanation_json") or {}).get("forecast") or {}).get("plan") or {}).get("target_pct"))
-                card_html, card_text = _forecast_card(signal, digest=True)
+                card_html, card_text = _forecast_card(signal, digest=True, close_day=data_date)
                 body_html.append(card_html)
                 body_text.append(card_text)
+            if shorts:
+                steps = (_SELL_STEPS if planned else ()) + (("How much", _sizing_note(risk_level)),)
+                body_html.append(_side_heading("How to place them"))
+                body_html.extend(_step(when, what) for when, what in steps)
+                body_text.append("HOW TO PLACE THEM\n" + "\n".join(f"{when}: {what}" for when, what in steps) + "\n")
         for side in sides:
             if side in listed:
                 continue

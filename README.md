@@ -118,14 +118,20 @@ with the same function, so the model sees exactly what it was tested on.
    market rises could not be forecast, and a likely range. The intraday model is
    averaged over five seeds.
 4. **What is published.** Only a kind of call that held up on data it was not
-   chosen on. Today that is intraday sells: up to three a day, two per sector. The
-   other kinds are paused, and the reason is shown. A kind whose latest 120
-   sessions fall below the bar is paused as well.
-5. **The plan.** For each call the lowest price to sell at (a share that opens
-   below it is skipped), and a stop and a target sized to the share's own daily
-   movement. Whatever is still open is bought back before the close.
+   chosen on. Today that is intraday sells: up to three a day, two per sector, and
+   none whose score is so close to the middle that such calls had no edge in
+   testing. The other kinds are paused, and the reason is shown. A kind whose
+   latest 120 sessions fall below the bar is paused as well.
+5. **The plan.** Three prices, all sized to the share's usual day: how far apart its
+   lowest and highest price are likely to be, from its own ranges over the last 1,
+   5, 20, 60 and 250 sessions. The lowest price to sell at stands 0.3 of that range
+   below the close, and a share that opens under it is skipped. The stop stands 0.7
+   above the opening price and the target 0.5 below it. Half of the trade is bought
+   back at the target, the rest before the close.
 6. **Grading.** The next evening every call is marked against the real session,
-   after costs. The results go to the record page and into the 120-session check.
+   after costs. On a day that touched both the stop and the target, 15-minute prices
+   tell which came first; where they can't, the stop counts. The results go to the
+   record page and into the 120-session check.
 
 All figures come from walk-forward tests: each period is predicted by a model
 trained only on the time before it. They are stored with the models in

@@ -179,9 +179,10 @@ class RunTests(unittest.TestCase):
                  mock.patch.object(dts, "_forecast_universe", side_effect=RuntimeError("built again")):
                 return dts.run_daily_prediction(signal_type=signal_type, target_day=date(2026, 12, 28))
 
-        with self.assertRaisesRegex(RuntimeError, "built again"):
-            stored("1-day", "forecast-v3.1-h1")
-        self.assertTrue(stored("1-day", "forecast-v4-h1")["cached"])
+        for before in ("forecast-v3.1-h1", "forecast-v4-h1"):
+            with self.assertRaisesRegex(RuntimeError, "built again"):
+                stored("1-day", before)
+        self.assertTrue(stored("1-day", "forecast-v4.1-h1")["cached"])
         self.assertTrue(stored("3-day", "forecast-v3.1-h3")["cached"])
 
     def test_the_sizing_line_follows_the_risk_level(self):
@@ -261,42 +262,47 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("target and stop", html)  # forecasts carry a range and an exit line instead
         self.assertIn("A likely move from the open and an exit line for each", html)
 
-    def test_a_sell_gets_the_tested_plan_priced_from_its_close_and_volatility(self):
-        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": {"stop_vol": 1.5, "skip_gap": 0.01}}}
-        forecast = {"direction": "SELL", "reference_close": 335.0}
-        plan = dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 1, publish)
-        self.assertAlmostEqual(plan["stop_pct"], 0.03)
-        self.assertAlmostEqual(plan["stop_price"], 345.05)  # 3% above the close
-        self.assertAlmostEqual(plan["skip_below"], 331.65)  # 1% under it
-        # No plan where none was tested: buys, longer holds, no volatility, no rule.
-        self.assertIsNone(dts._trade_plan({**forecast, "direction": "BUY"}, pd.Series({"vol20": 0.02}), 1, publish))
-        self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 3, publish))
-        self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": float("nan")}), 1, publish))
-        self.assertIsNone(dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 1, {"sell": {"cut": 0.46, "confirmed": True}}))
-        # A plan tested before targets has none.
-        self.assertNotIn("target_price", plan)
-        self.assertEqual(plan["exit"], "close")
+    RULE = {"skip_range": 0.3, "stop_range": 0.7, "target_range": 0.5, "target_share": 0.5, "usual_close": 0.17, "cost": 0.0015}
 
-    def test_a_tested_target_is_priced_like_the_stop(self):
-        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": {"stop_vol": 1.5, "target_vol": 1.5, "skip_gap": 0.01}}}
-        forecast = {"direction": "SELL", "reference_close": 335.0}
-        plan = dts._trade_plan(forecast, pd.Series({"vol20": 0.02}), 1, publish)
-        self.assertAlmostEqual(plan["target_pct"], 0.03)
-        self.assertAlmostEqual(plan["target_price"], 324.95)  # 3% below the close
-        self.assertEqual(plan["exit"], "target or close")
+    def test_a_sell_gets_the_tested_plan_sized_to_the_shares_usual_day(self):
+        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": self.RULE}}
+        forecast = {"direction": "SELL", "reference_close": 200.0}
+        plan = dts._trade_plan(forecast, pd.Series({"day_range": 0.04, "vol20": 0.09}), 1, publish)
+        self.assertAlmostEqual(plan["skip_below"], 197.60)  # 0.3 of a 4% day below the close
+        self.assertAlmostEqual(plan["stop_price"], 205.60)  # 0.7 of it above
+        self.assertAlmostEqual(plan["target_price"], 196.00)  # half of it below
+        self.assertAlmostEqual(plan["target_share"], 0.5)
+        self.assertAlmostEqual(plan["usual_close_pct"], 0.0068)
+        self.assertEqual(plan["exit"], "part at the target, the rest at the close")
+        # A wild month of closes (vol20) changes nothing: only the usual day counts.
+        self.assertEqual(plan, dts._trade_plan(forecast, pd.Series({"day_range": 0.04, "vol20": 0.01}), 1, publish))
+        # No plan where none was tested: buys, longer holds, no usual day, no rule, a rule of the old kind.
+        self.assertIsNone(dts._trade_plan({**forecast, "direction": "BUY"}, pd.Series({"day_range": 0.04}), 1, publish))
+        self.assertIsNone(dts._trade_plan(forecast, pd.Series({"day_range": 0.04}), 3, publish))
+        self.assertIsNone(dts._trade_plan(forecast, pd.Series({"day_range": float("nan")}), 1, publish))
+        for rule in ({}, {"plan": {"stop_vol": 1.5, "target_vol": 1.5, "skip_gap": 0.01}}):
+            self.assertIsNone(dts._trade_plan(forecast, pd.Series({"day_range": 0.04}), 1, {"sell": {"cut": 0.46, "confirmed": True, **rule}}))
+
+    def test_the_target_stands_under_the_lowest_selling_price_for_every_share(self):
+        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": self.RULE}}
+        for usual in (0.008, 0.015, 0.03, 0.09):
+            plan = dts._trade_plan({"direction": "SELL", "reference_close": 1000.0}, pd.Series({"day_range": usual}), 1, publish)
+            self.assertLess(plan["target_price"], plan["skip_below"])
+            self.assertLess(plan["skip_below"], 1000.0)
+            self.assertGreater(plan["stop_price"], 1000.0)
 
     def test_a_planned_sell_stores_its_target_and_reward_to_risk(self):
-        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": {"stop_vol": 1.5, "target_vol": 1.5, "skip_gap": 0.01}}}
+        publish = {"sell": {"cut": 0.46, "confirmed": True, "plan": self.RULE}}
         artifact = {"calibration": None, "publish": publish}
         row = pd.Series({"ticker": "TATAPOWER.NS", "sector": "Power", "close": 335.0, "p_beat": 0.4, "rank_score": 0.4,
-                         "q10": -0.026, "q50": -0.002, "q90": 0.023, "vol20": 0.02, "direction": "SELL",
+                         "q10": -0.026, "q50": -0.002, "q90": 0.023, "vol20": 0.02, "day_range": 0.03, "direction": "SELL",
                          "ret20": -0.05, "rel_strength": -4.0, "dist_52w_high": -0.2, "rsi": 0.4, "close_to_sma200": -0.03, "vol_ratio": 1.0})
         with mock.patch.object(dts, "_NEWS_ENABLED", False):
             signal = dts._forecast_signal_row(row, 1, artifact, "run", 1, "forecast-v3.1-h1", __import__("datetime").date(2026, 12, 22),
                                               "2026-12-23", "NSE")
-        self.assertAlmostEqual(signal["target_price"], 324.95)
-        self.assertAlmostEqual(signal["stop_loss"], 345.05)
-        self.assertAlmostEqual(signal["risk_reward"], 1.0)
+        self.assertAlmostEqual(signal["target_price"], 335.0 * 0.985, delta=0.01)
+        self.assertAlmostEqual(signal["stop_loss"], 335.0 * 1.021, delta=0.01)
+        self.assertAlmostEqual(signal["risk_reward"], 0.71, places=2)
 
     def test_order_prices_are_whole_ticks(self):
         from app.services.daily_signal_engine.email_generation import _order_price
@@ -306,65 +312,98 @@ class RunTests(unittest.TestCase):
         self.assertEqual(_order_price(19371.89), "₹19,372.00")
         self.assertEqual(_order_price(25012.0), "₹25,010.00")
 
-    def test_a_planned_sell_email_shows_entry_skip_stop_and_exit(self):
-        from app.services.daily_signal_engine.email_generation import build_signal_email
+    def planned(self, **plan):
+        """A stored sell with tonight's kind of plan: YES BANK's close on 31 Dec 2026, a price between two order steps."""
+        stored = {"entry": "open", "skip_gap": 0.0133, "skip_below": 20.74, "day_range": 0.0443, "stop_pct": 0.031, "stop_price": 21.67,
+                  "target_pct": 0.0222, "target_price": 20.55, "target_share": 0.5, "usual_close_pct": 0.0075,
+                  "exit": "part at the target, the rest at the close", "cost": 0.0015, **plan}
+        forecast = {"p_beat": 0.41, "p_call": 0.59, "q10": -0.026, "q50": -0.001, "q90": 0.023, "reference_close": 21.02,
+                    "low_price": 20.5, "mid_price": 21.0, "high_price": 21.5, "stop_price": 21.5, "last_session": "2027-01-01",
+                    "tested": {"call_rate": 0.61, "samples": 7742}, "plan": {k: v for k, v in stored.items() if v is not None}}
+        return {"symbol": "YESBANK", "company_name": "Yes Bank Ltd.", "direction": "SELL", "entry_low": 21.02, "entry_high": 21.02,
+                "target_price": 20.55, "stop_loss": 21.67, "risk_reward": 0.72, "confidence": 0.59, "signal_rank": 1,
+                "explanation_json": {"forecast": forecast, "reasons": ["Weak against its sector"]}}
 
-        forecast = {"p_beat": 0.45, "p_call": 0.55, "q10": -0.026, "q50": -0.001, "q90": 0.023, "reference_close": 335.0,
-                    "low_price": 326.3, "mid_price": 334.7, "high_price": 342.7, "stop_price": 342.7, "last_session": "2026-11-05",
-                    "plan": {"entry": "open", "skip_gap": 0.01, "skip_below": 331.65, "stop_pct": 0.036, "stop_price": 347.06, "exit": "close"}}
-        signal = {"symbol": "TATAPOWER", "company_name": "Tata Power", "direction": "SELL", "entry_low": 335.0, "entry_high": 335.0,
-                  "target_price": 334.7, "stop_loss": 347.06, "risk_reward": 1.0, "confidence": 0.55, "signal_rank": 1,
-                  "explanation_json": {"forecast": forecast, "reasons": ["Weak against its sector"]}}
-        note = "The sell plan was tested on 3,469 calls."
-        subject, text, html = build_signal_email(signal_date="2026-11-05", market="NSE", signals=[signal], unsubscribe_url="u",
-                                                 risk_level="Balanced", signal_type="1-day", plan_note=note)
-        for expected in ("Limit sell, 9:00 to 9:08 AM", "₹331.65", "₹347.05 (+3.6%)", "No target; buy back by 3:15 PM", note,
-                         "so cancel it at 9:15"):
-            self.assertIn(expected, html)
-        self.assertIn("Limit sell at ₹331.65, 9:00 to 9:08 AM (skip it if it opens lower)", text)
-        self.assertIn("stop-loss ₹347.05 (+3.6%)", text)
-        self.assertNotIn("Likely move from the open", html)
-
-    def test_a_planned_sell_email_shows_its_target(self):
+    def mails(self, signal, note="Of 100 such sells 62 fell."):
+        """The single-list mail and the evening mail for one call, as text and with the tags taken out."""
         from app.services.daily_signal_engine.email_generation import build_daily_digest_email, build_signal_email
 
-        forecast = {"p_beat": 0.45, "p_call": 0.55, "q10": -0.026, "q50": -0.001, "q90": 0.023, "reference_close": 335.0,
-                    "low_price": 326.3, "mid_price": 334.7, "high_price": 342.7, "stop_price": 342.7, "last_session": "2026-12-23",
-                    "plan": {"entry": "open", "skip_gap": 0.01, "skip_below": 331.65, "stop_pct": 0.036, "stop_price": 347.06,
-                             "target_pct": 0.036, "target_price": 322.94, "exit": "target or close"}}
-        signal = {"symbol": "TATAPOWER", "company_name": "Tata Power", "direction": "SELL", "entry_low": 335.0, "entry_high": 335.0,
-                  "target_price": 322.94, "stop_loss": 347.06, "risk_reward": 1.0, "confidence": 0.55, "signal_rank": 1,
-                  "explanation_json": {"forecast": forecast, "reasons": ["Weak against its sector"]}}
-        subject, text, html = build_signal_email(signal_date="2026-12-23", market="NSE", signals=[signal], unsubscribe_url="u",
-                                                 risk_level="Balanced", signal_type="1-day")
-        self.assertIn("Buy back at ₹322.95 (−3.6%), else by 3:15 PM", html)
-        self.assertIn("target ₹322.95 (−3.6%), else buy back by 3:15 PM", text)
-        self.assertIn("keep the stop 3.6% above it and the target 3.6% below it", text)
-        self.assertNotIn("No target", html)
-        _, digest_text, digest_html = build_daily_digest_email(
-            target_date="2026-12-23", market="NSE", risk_level="Balanced", unsubscribe_url="u",
-            horizons=[{"horizon": 1, "signals": [signal], "notes": {}, "captions": {}}])
-        self.assertIn("Buy back at ₹322.95 (−3.6%), else by 3:15 PM", digest_html)
-        self.assertIn("a stop-loss, a target and an exit", digest_html)  # the preheader
-        self.assertIn("TATAPOWER SELL", digest_text)
+        single = build_signal_email(signal_date="2027-01-01", market="NSE", signals=[signal], unsubscribe_url="u",
+                                    risk_level="Balanced", signal_type="1-day", plan_note=note)
+        digest = build_daily_digest_email(target_date="2027-01-01", market="NSE", risk_level="Balanced", unsubscribe_url="u",
+                                          horizons=[{"horizon": 1, "signals": [signal], "notes": {}, "captions": {"sell": "Sells like these fell."}}],
+                                          plan_note=note, data_date="2026-12-31")
+        return [version for _, text, html in (single, digest) for version in (text, self.seen(html))]
 
-    def test_the_plan_note_quotes_the_target(self):
-        plan = {"calls": 2074, "first_day": "2023-10-30", "last_day": "2026-10-22", "skip_gap": 0.01, "moved_rate": 0.621,
-                "stop_rate": 0.0897, "target_vol": 1.5, "target_rate": 0.1143, "avg_after_cost": 0.00308, "cost": 0.0015,
-                "avg_loss": -0.01602, "worst_5pct": -0.03268}
-        note = dts._plan_note({"publish": {"sell": {"cut": 0.46, "confirmed": True, "plan": plan}}})
-        self.assertIn("a profit target the same distance below it", note)
-        self.assertIn("reached the target 11% of the time, hit the stop 9% of the time", note)
-        self.assertNotIn("no profit target", note)
+    @staticmethod
+    def seen(html):
+        """What a reader sees of a mail: no tags, one space where there were several."""
+        import re
+        from html import unescape
 
-    def test_the_plan_note_quotes_the_tested_plan(self):
-        plan = {"calls": 3469, "first_day": "2023-10-30", "last_day": "2026-10-22", "skip_gap": 0.01, "moved_rate": 0.6031,
-                "stop_rate": 0.0948, "avg_after_cost": 0.00262, "cost": 0.0015, "avg_loss": -0.01641, "worst_5pct": -0.03416}
-        note = dts._plan_note({"publish": {"sell": {"cut": 0.46, "confirmed": True, "plan": plan}}})
-        self.assertIn("3,469 calls (Oct 2023 to Oct 2026)", note)
-        self.assertIn("moved the right way 60% of the time, hit the stop 9% of the time", note)
-        self.assertIn("+0.26% a trade after 0.15% costs", note)
-        self.assertIsNone(dts._plan_note({"publish": {"sell": {"cut": None, "confirmed": False, "plan": plan}}}))
+        return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", html)))
+
+    def test_a_planned_sell_email_gives_every_order_and_no_forecast_in_disguise(self):
+        for mail in self.mails(self.planned()):
+            for expected in ("59% chance it trails the market", "Sell at the open", "Limit ₹20.75", "Stop-loss", "₹21.65 (+3.1%)", "Target (half)", "₹20.55 (−2.2%)",
+                             "Other half", "Out by 3:15 PM", "From 9:00 to 9:08 AM", "cancel it at 9:15", "buy back half at the target",
+                             "Of 100 such sells 62 fell.",
+                             # How far the share really goes in a day stands beside the prices.
+                             "On a usual day this share moves about 4.4% between its lowest and highest price, and a call like this "
+                             "typically closes about 0.8% below its open."):
+                self.assertIn(expected, mail)
+            # The close is no order price: it is not rounded to the exchange's steps.
+            self.assertIn("close, ₹21.02. If your sell fills at another price, set the stop 3.1% above it and the target 2.2% below it.", mail)
+            for misleading in ("7,742", "right 61%", "Likely move", "No target", "esterday"):
+                self.assertNotIn(misleading, mail)
+        text, seen = self.mails(self.planned())[2:]
+        for mail in (text, seen):
+            # Read the evening before or the morning after, the day has a name.
+            self.assertIn("The prices above are for an opening at Thursday's close, ₹21.02.", mail)
+        self.assertIn("once the market is open: https://www.bullseye.help/stock/YESBANK.NS", text)
+        self.assertIn("Its page shows them for the real opening price once the market is open.", seen)
+
+    def test_the_evening_email_says_what_to_expect_once(self):
+        text, seen = self.mails(self.planned())[2:]
+        self.assertEqual(seen.count("Of 100 such sells 62 fell."), 1)
+        self.assertNotIn("Sells like these fell.", seen)  # the caption of the test alone gives way to it
+        self.assertLess(text.index("WHAT TO EXPECT"), text.index("YESBANK"))
+        self.assertLess(text.index("YESBANK"), text.index("HOW TO PLACE THEM"))
+
+    def test_a_list_stored_before_the_new_plan_still_makes_a_mail(self):
+        # Mails can be asked for again: a plan without a half or a usual day reads as it was meant.
+        old = self.planned(target_share=None, day_range=None, usual_close_pct=None, exit="target or close")
+        for mail in self.mails(old, note=None):
+            self.assertIn("Otherwise", mail)
+            self.assertNotIn("Target (half)", mail)
+            self.assertNotIn("On a usual day", mail)
+        for mail in self.mails(self.planned(target_share=None, target_pct=None, target_price=None), note=None):
+            self.assertIn("set the stop 3.1% above it.", mail)
+            self.assertNotIn("the target 2.2%", mail)
+
+    PLAN = {**RULE, "calls": 1888, "first_day": "2023-11-29", "last_day": "2026-12-21", "moved_rate": 0.62, "stop_rate": 0.21,
+            "target_rate": 0.456, "avg_after_cost": 0.00213, "avg_loss": -0.0168, "worst_5pct": -0.0297}
+
+    def test_the_plan_note_says_what_to_expect_of_tests_and_of_real_calls(self):
+        summary = {"publish": {"base": {"rose_rate": 0.47}, "sell": {"cut": 0.46, "confirmed": True, "plan": self.PLAN}}}
+        note = dts._plan_note(summary)
+        self.assertIn("Out of 100 sells like these in testing, 62 closed below their opening price (any share: 53), 46 reached the target "
+                      "and 21 hit the stop-loss.", note)
+        self.assertIn("they made 0.21% a trade on average, about ₹21 on ₹10,000 (1,888 sells, Nov 2023 to Dec 2026)", note)
+        self.assertIn("So expect 4 in 10 to go wrong", note)
+        self.assertIn("not a forecast that it will", note)
+        # With the real calls beside the test, the worse number is said too.
+        record = {"since": "2026-10-29", "sell": {"calls": 350, "right": 206, "moved_calls": 350, "moved": 187},
+                  "plan": {"taken": 288, "avg_pct": 0.081}}
+        note = dts._plan_note(summary, record)
+        self.assertIn("Of the 350 real calls since 29 Oct, 53 in 100 fell, and a trade made 0.1%.", note)
+        self.assertIn("So expect 4 or 5 in 10 to go wrong", note)
+        self.assertIn("a trade lost 0.4%.", dts._plan_note(summary, {**record, "plan": {"avg_pct": -0.42}}))
+
+    def test_no_plan_note_without_a_published_and_tested_plan(self):
+        for rule in ({"cut": None, "confirmed": False, "plan": self.PLAN}, {"cut": 0.46, "confirmed": True}, {"cut": 0.46, "confirmed": True, "plan": self.RULE},
+                     {"cut": 0.46, "confirmed": True, "plan": {**self.PLAN, "target_share": None}}):
+            self.assertIsNone(dts._plan_note({"publish": {"sell": rule}}))
 
     def test_email_with_no_calls_says_why(self):
         from app.services.daily_signal_engine.email_generation import build_signal_email
@@ -433,11 +472,7 @@ class RunTests(unittest.TestCase):
     def test_the_evening_email_has_every_horizon_and_says_why_one_is_empty(self):
         from app.services.daily_signal_engine.email_generation import build_daily_digest_email
 
-        forecast = {"p_beat": 0.45, "p_call": 0.55, "q10": -0.026, "q50": -0.001, "q90": 0.023, "reference_close": 335.0,
-                    "low_price": 326.3, "mid_price": 334.7, "high_price": 342.7, "stop_price": 342.7, "last_session": "2026-11-06",
-                    "plan": {"entry": "open", "skip_gap": 0.01, "skip_below": 331.65, "stop_pct": 0.036, "stop_price": 347.06, "exit": "close"}}
-        sell = {"symbol": "TATAPOWER", "company_name": "Tata Power", "direction": "SELL", "signal_rank": 1,
-                "explanation_json": {"forecast": forecast, "reasons": ["Weak against its sector"]}}
+        sell = self.planned()
         horizons = [
             {"horizon": 1, "signals": [sell], "notes": {"buy": "Buy calls are paused for now."},
              "captions": {"sell": "Sell calls like these fell 60% of the time in testing."}, "last_session": "2026-11-06"},
@@ -449,17 +484,28 @@ class RunTests(unittest.TestCase):
                   "sessions": [{"date": "2026-11-05", "moved": 3, "right": 3, "plan_avg_pct": 0.42, "calls": [
                       {"symbol": "LICI", "direction": "SELL", "right": True, "moved": True, "move_pct": -1.2, "plan": "held", "plan_pct": 1.05},
                       {"symbol": "MCX", "direction": "SELL", "right": False, "moved": False, "move_pct": 2.1, "plan": "stopped", "plan_pct": -3.75},
+                      {"symbol": "ATGL", "direction": "SELL", "right": True, "moved": True, "move_pct": -8.2, "plan": "target", "plan_pct": 4.1},
+                      {"symbol": "PIIND", "direction": "SELL", "right": False, "moved": False, "move_pct": 1.8, "plan": "target", "plan_rest": "stopped", "plan_pct": -0.4},
                       {"symbol": "INDIGO", "direction": "SELL", "right": False, "moved": False, "move_pct": 0.4, "plan": "skipped"}]}]}
         subject, text, html = build_daily_digest_email(target_date="2026-11-06", market="NSE", risk_level="Balanced",
                                                        horizons=horizons, unsubscribe_url="u", data_date="2026-11-05", record=record)
         self.assertEqual(subject, "Bullseye calls for Fri 06 Nov: 1 intraday sell")
+        seen = self.seen(html)
         for expected in ("Intraday · Fri 06 Nov", "3 days · Fri 06 Nov to Wed 11 Nov", "5 days · Fri 06 Nov to Fri 13 Nov",
                          "Sell calls (1)", "Buy calls · none today", "3-day buys are paused", "5-day buys are paused",
-                         "Limit sell, 9:00 to 9:08 AM", "so cancel it at 9:15", "Buy back by 3:15 PM, before brokers",
-                         "₹347.05 (+3.6%)", "How recent calls did",
-                         "Thu 05 Nov: 1 of 3 sells fell, the sell plan averaged +0.4% a trade", "stopped out -3.8%",
-                         "plan skipped it", "Since Thu 29 Oct: 3 of 5 sells fell (60%)"):
-            self.assertIn(expected, html)
+                         "Limit ₹20.75", "₹21.65 (+3.1%)", "cancel it at 9:15", "Buy back what is left, before brokers square off",
+                         "How recent calls did", "The number on the right is what the trade made or lost, after costs.",
+                         "Thu 05 Nov: 2 of 5 sells fell, the trades made 0.4% on average",
+                         # Each call: how the trade ended, where the share closed, and only then the money.
+                         "LICI Closed 1.2% below its open. +1.1%", "MCX Hit the stop-loss; closed 2.1% above its open. −3.8%",
+                         "ATGL Reached the target; closed 8.2% below its open. +4.1%",
+                         "PIIND Reached the target, then the stop-loss; closed 1.8% above its open. −0.4%",
+                         "INDIGO Opened too low, so it was not sold; closed 0.4% above its open. No trade",
+                         "Since Thu 29 Oct: 3 of 5 sells fell (60%) and 3 of 5 did worse than the market; placed as the email said, 4 trades "
+                         "made 0.4% each on average after costs (1 hit the stop-loss, 0 reached the target), and 1 opened too low and was left out."):
+            self.assertIn(expected, seen)
+        # "plan +0.6%" beside a result was read as what had been planned: the word is gone from the results.
+        self.assertNotIn("plan", seen[seen.index("How recent calls did"):seen.index("Since Thu 29 Oct")].lower())
         self.assertIn("INTRADAY · FRI 06 NOV", text)
         self.assertIn("No sell calls for 3-day holds", text)
 

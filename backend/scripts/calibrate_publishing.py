@@ -15,10 +15,10 @@ the confidence a call needs before it is published:
      rolls that window forward with live results and pauses a side whose recent
      record slips below the bar, even if it held up over the whole test;
   5. measures the intraday sell plan the app prints (skip a stock that opened
-     well below its previous close, a stop-loss and a profit target sized to its
-     daily volatility, otherwise buy back at the close) on the second half's
-     published calls, against each traded day's high and low, after realistic
-     retail costs.
+     well below its previous close, a stop-loss and a target sized to the range
+     it usually trades in a day, half bought back at the target and the rest at
+     the close) on the second half's published calls, against each traded day's
+     high and low, after realistic retail costs.
 
     cd backend
     python scripts/calibrate_publishing.py                  # report only
@@ -52,7 +52,7 @@ from train_forecast import (  # noqa: E402
     oos_cache,
 )
 
-from app.services.daily_signal_engine.forecast import HORIZONS, forecast_frame  # noqa: E402
+from app.services.daily_signal_engine.forecast import HORIZONS, day_range, forecast_frame  # noqa: E402
 
 ARTIFACT_DIR = os.path.join(_BACKEND, "app", "services", "daily_signal_engine", "artifacts")
 TARGET_RATE = 0.56        # first half: both rates at least this
@@ -68,16 +68,35 @@ MAX_PER_DAY = {1: 3, 3: 5, 5: 5}
 SECTOR_CAP = 2
 BUY_CUTS = [0.50, 0.52, 0.53, 0.54, 0.55, 0.56, 0.57, 0.58, 0.60, 0.62, 0.65]
 SELL_CUTS = [0.46, 0.45, 0.44, 0.43, 0.42, 0.41, 0.40, 0.38, 0.36, 0.34]
-# The intraday sell plan. Chosen on the whole test (Nov 2026): a stop at 1.5x the
-# daily volatility beat none, fixed stops and 1x/2x; sells that opened >1% down
-# lost money. Profit targets (Dec 2026, both halves and the live calls since
-# 29 Oct): a near target such as 0.5x is reached often but cuts the average a
-# trade to almost nothing; from 1.5x out a target earns about what holding to
-# the close does. 1.5x mirrors the stop, so a broker can hold both orders.
-PLAN_STOP_VOL = 1.5     # stop-loss above the entry: this many 20-day daily volatilities
-PLAN_TARGET_VOL = 1.5   # profit target below the entry: this many 20-day daily volatilities
-PLAN_SKIP_GAP = 0.01    # skip a sell that opens this much below the previous close
-PLAN_COST = 0.0015      # retail intraday round trip: brokerage, STT, charges, slippage
+# The three strongest of a day are not always strong. Those with a raw score above
+# this had no edge of their own (31 Dec 2026): chosen on the older half, where they
+# fell 49% of the time against 54% for any share, and seen again on the newer one,
+# where they fell 56% and lost money after costs. Without them the list falls more
+# often and earns more on both halves; a day in 35 has no call. It counts from the
+# first list that had not been mailed when it was found.
+SELL_SCORE_CUT = 0.40
+SELL_SCORE_CUT_FROM = "2027-01-04"
+# The intraday sell plan. Sells that opened more than 1% down lost money (Nov 2026).
+# The stop and the target are parts of the range the stock usually trades in a day
+# (forecast.day_range). Until 31 Dec 2026 both stood 1.5 deviations of the last 20
+# closing moves away, so one wild day pushed them out of reach for a month: the
+# target was hit on 12% of trades and read like a forecast. Chosen on Nov 2020 to
+# Nov 2023, then looked at once on the three years after (31 Dec 2026):
+#   the old levels                          +0.26% a trade, target reached 12%
+#   stop 0.7, no target, out at the close   +0.28%
+#   stop 0.7, all of it out at 0.7          +0.17%
+#   stop 0.7, half out at 0.5               +0.18%, target reached 45%
+# Leaving at the close earned the most. Half at a near target costs about 0.1 points
+# a trade by daily prices and 0.06 by hourly ones, and is what the app prints because
+# readers want a price their broker can close at. A wider stop earned no more and made
+# the worst days worse.
+PLAN_STOP_RANGE = 0.7    # stop-loss above the entry: this part of the usual day range
+PLAN_TARGET_RANGE = 0.5  # target below the entry: this part of it
+PLAN_TARGET_SHARE = 0.5  # how much of the trade is bought back at the target
+# Skip a sell that opens this part of the range below the previous close. It stands
+# above the target for every share; a fixed 1%, which tested the same, did not.
+PLAN_SKIP_RANGE = 0.3
+PLAN_COST = 0.0015       # retail intraday round trip: brokerage, STT, charges, slippage
 PLAN_RECENT_SESSIONS = 125  # about six months, quoted beside the full test
 
 
@@ -105,7 +124,7 @@ def oos_predictions(data: pd.DataFrame, h: int, chosen: str) -> pd.DataFrame:
 def picks(frame: pd.DataFrame, side: str, cut: float, per_day: int) -> pd.DataFrame:
     """What would have been published: past the cut-off, strongest first, capped per sector and per day."""
     buy = side == "buy"
-    passing = frame[frame["p"] >= cut] if buy else frame[frame["p"] <= cut]
+    passing = frame[frame["p"] >= cut] if buy else frame[(frame["p"] <= cut) & (frame["s"] <= SELL_SCORE_CUT)]
     ordered = passing.sort_values(["date", "p", "s"], ascending=[True, not buy, not buy])
     ordered = ordered[ordered.groupby(["date", "sector"]).cumcount() < SECTOR_CAP]
     return ordered.groupby("date").head(per_day)
@@ -157,11 +176,12 @@ def recent(frame: pd.DataFrame, h: int, side: str, cut: float) -> dict:
 def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> dict | None:
     """The intraday sell plan the app prints, measured on these (published) calls.
 
-    Sell at the open unless it opened more than PLAN_SKIP_GAP below the previous
-    close; stop at PLAN_STOP_VOL x the 20-day daily volatility above the open and
-    a target PLAN_TARGET_VOL x below it; otherwise buy back at the close. Daily
-    bars do not show whether the high came before the low, so a day that touched
-    the stop counts as stopped, even if it also reached the target.
+    Every distance is a part of the range the share usually trades in a day: sell
+    at the open unless it opened more than PLAN_SKIP_RANGE of it below the previous
+    close; stop PLAN_STOP_RANGE of it above the open; buy back PLAN_TARGET_SHARE of
+    the trade PLAN_TARGET_RANGE of it below the open, and the rest at the close.
+    Daily bars do not show whether the high came before the low, so a day that
+    touched the stop counts as stopped, even if it also reached the target.
     """
     rows = []
     for ticker, group in chosen.groupby("ticker"):
@@ -170,25 +190,26 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
             continue
         f = frame.assign(day=pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d")).drop_duplicates("day").reset_index(drop=True)
         position = {day: i for i, day in enumerate(f["day"])}
-        returns = f["close"].pct_change()
+        usual = day_range(f["high"], f["low"])
         for day in group["date"]:
             i = position.get(str(day)[:10])
-            if i is None or i < 21 or i + 1 >= len(f):
+            if i is None or i + 1 >= len(f) or not usual.iat[i] > 0:
                 continue
             o, high, low, close = (float(f.at[i + 1, k]) for k in ("open", "high", "low", "close"))
             if min(o, high, low, close) <= 0:
                 continue
             rows.append((o / float(f.at[i, "close"]) - 1, 1 - close / o, high / o - 1, 1 - low / o,
-                         float(returns.iloc[i - 19:i + 1].std()), str(day)[:10]))
+                         float(usual.iat[i]), str(day)[:10]))
     if len(rows) < MIN_CALLS:
         return None
-    gap, short, adverse, favourable, vol, days = (np.array(column) for column in zip(*rows))
-    keep = gap > -PLAN_SKIP_GAP
-    stop = PLAN_STOP_VOL * vol[keep]
-    target = PLAN_TARGET_VOL * vol[keep]
+    gap, short, adverse, favourable, usual, days = (np.array(column) for column in zip(*rows))
+    keep = gap > -PLAN_SKIP_RANGE * usual
+    stop = PLAN_STOP_RANGE * usual[keep]
+    target = PLAN_TARGET_RANGE * usual[keep]
     stopped = adverse[keep] >= stop
     reached = ~stopped & (favourable[keep] >= target)
-    net = np.where(stopped, -stop, np.where(reached, target, short[keep])) - PLAN_COST
+    in_part = PLAN_TARGET_SHARE * target + (1 - PLAN_TARGET_SHARE) * short[keep]
+    net = np.where(stopped, -stop, np.where(reached, in_part, short[keep])) - PLAN_COST
     without_target = np.where(stopped, -stop, short[keep]) - PLAN_COST
     # Taking every call of a day with the same money in each: all are shorts on
     # the same day, so they win and lose together.
@@ -199,9 +220,12 @@ def trade_plan(chosen: pd.DataFrame, price_frames: dict[str, pd.DataFrame]) -> d
     recent_days = set(sorted(by_day.index)[-PLAN_RECENT_SESSIONS:])
     recent = np.isin(days[keep], list(recent_days))
     return {
-        "stop_vol": PLAN_STOP_VOL,
-        "target_vol": PLAN_TARGET_VOL,
-        "skip_gap": PLAN_SKIP_GAP,
+        "stop_range": PLAN_STOP_RANGE,
+        "target_range": PLAN_TARGET_RANGE,
+        "target_share": PLAN_TARGET_SHARE,
+        # Where the middle one of these calls closed below its open, in day ranges.
+        "usual_close": round(float(np.median(short[keep] / usual[keep])), 2),
+        "skip_range": PLAN_SKIP_RANGE,
         "cost": PLAN_COST,
         "first_day": str(min(days)),
         "last_day": str(max(days)),
@@ -264,7 +288,8 @@ def decide(select: pd.DataFrame, confirm: pd.DataFrame, h: int, side: str) -> tu
     c = rule["confirmation"]
     confirmed = (c["calls"] >= MIN_CALLS and c.get("right_rate", 0) >= CONFIRM_RATE
                  and c.get("market_rate", 0) >= CONFIRM_RATE and c.get("t_stat", 0) >= CONFIRM_T)
-    return {"cut": rule["cut"], "confirmed": confirmed, "selection": rule["selection"], "confirmation": c}, table
+    weak_end = {"score_cut": SELL_SCORE_CUT, "score_cut_from": SELL_SCORE_CUT_FROM} if side == "sell" else {}
+    return {"cut": rule["cut"], **weak_end, "confirmed": confirmed, "selection": rule["selection"], "confirmation": c}, table
 
 
 def fmt_recent(r: dict) -> str:

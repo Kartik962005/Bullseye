@@ -84,6 +84,16 @@ HABITS = [
     "close_loc5", "close_loc20", "up_down_volume20", "above_open20", "below_open20",
 ]
 HABIT_FEATURES = [f"habit_{name}" for name in HABITS]
+# How far a stock is likely to trade tomorrow between its low and its high: a mix of
+# its average range over the last 1, 5, 20, 60 and 250 sessions. The sell plan's stop
+# and target are sized with it. Fitted on all 200 stocks from Nov 2020 to Nov 2023 and
+# checked on the three years after: it told the fall from the open better than any one
+# of these averages, and stays right after a single wild day. The deviation of the last
+# 20 closing moves, used before, made one such day blow the levels up for a month
+# (PI Industries, Dec 2026: a 5.7% target on a stock that falls 1.3% on a usual day)
+# and a quiet month make them too tight. Not an input of the model.
+_RANGE_SPANS = (1, 5, 20, 60, 250)
+_RANGE_MIX = (-0.2631, 0.2248, 0.2315, 0.1260, 0.1849, 0.1830)  # the constant, then a weight for each span
 
 
 # ── Universe ──────────────────────────────────────────────────────────────────
@@ -170,6 +180,16 @@ def _habits(f: pd.DataFrame) -> dict[str, pd.Series]:
     return out
 
 
+def day_range(high: pd.Series, low: pd.Series) -> pd.Series:
+    """The next session's likely range from low to high, as a fraction of the price, known at each day's close."""
+    traded = np.log(high.astype(float) / low.astype(float))
+    traded = traded.where(traded > 0)  # a day without trades says nothing
+    means = [traded.rolling(n, min_periods=max(1, int(n * 0.75))).mean() for n in _RANGE_SPANS]
+    means[0] = means[0].fillna(means[1])
+    constant, *weights = _RANGE_MIX
+    return np.exp(constant + sum(weight * np.log(mean.clip(lower=1e-3)) for weight, mean in zip(weights, means)))
+
+
 def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
     raw = _clean_raw(raw)
     if len(raw) < MIN_HISTORY_BARS:
@@ -223,6 +243,7 @@ def _stock_frame(ticker: str, raw: pd.DataFrame) -> pd.DataFrame:
         "above_ema20": (close > f["ema20"]).astype(float),
         # The stock is skipped for 60 sessions after a price jump.
         "anomaly": f["jump"].astype(float).rolling(60, min_periods=1).max(),
+        "day_range": day_range(f["high"], f["low"]),
         "_ret21": close / close.shift(20) - 1,
         **{f"_{name}": series for name, series in _habits(f).items()},
     })

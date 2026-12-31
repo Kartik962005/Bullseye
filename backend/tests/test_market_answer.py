@@ -191,6 +191,16 @@ class CallTests(WithNumbers):
         self.assertIn("The target is ₹191.50 and the stop-loss ₹220.35.", said)
         self.assertIn("unless it opens below ₹203.85. Buy back at ₹191.50 or at the close, and get out at ₹220.35 if it rises instead.", said)
 
+    def test_a_target_for_half_of_the_shares_is_not_passed_off_as_a_forecast(self):
+        plan = {"target_price": 20.55, "stop_price": 21.67, "skip_below": 20.74, "target_share": 0.5, "target_pct": 0.0222, "stop_pct": 0.031}
+        call = called("YESBANK", "Yes Bank Ltd.", chance=0.59)
+        call["explanation_json"]["forecast"]["plan"] = plan
+        with mock.patch.object(market, "_list_of_the_evening", lambda: evening(call)):
+            said = call_on("What is the target?", "YESBANK", "Yes Bank").text
+        self.assertIn("The target for half of the shares is ₹20.55 and the stop-loss ₹21.65.", said)
+        self.assertIn("Buy back half at ₹20.55 if it gets there and the rest at the close, and get out at ₹21.65 if it rises instead.", said)
+        self.assertIn("From another price, set the stop 3.1% above it and the target 2.2% below it. The target is a price to take some profit at, not a forecast.", said)
+
     def test_a_share_that_is_not(self):
         said = call_on("Will it go up tomorrow?", "TCS", "TCS").text
         self.assertTrue(said.startswith("Nobody can know that. Bullseye has no call on TCS for Monday 28 December 2026. Its calls for that day are on Adani Total Gas, Swiggy and Hindustan Copper."), said)

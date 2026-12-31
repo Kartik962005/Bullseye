@@ -39,6 +39,25 @@ class ForecastFrameTests(unittest.TestCase):
         self.assertAlmostEqual(df.loc[df["date"] == day, "excess_3"].mean(), 0.0, places=12)
         self.assertTrue(df["rank_ret5"].between(0, 1).all())
 
+    def test_the_usual_day_forgets_a_wild_day_and_never_looks_ahead(self):
+        def usual(*ranges):
+            low = pd.Series([100.0] * len(ranges))
+            return fc.day_range(low * (1 + pd.Series(ranges)), low)
+
+        calm = usual(*[0.02] * 300)
+        self.assertTrue(0.015 < calm.iloc[-1] < 0.022, calm.iloc[-1])
+        wild = usual(*[0.02] * 290, 0.12, *[0.02] * 9)
+        self.assertGreater(wild.iloc[290], 1.5 * calm.iloc[290])  # the day after a wild day is wilder than usual
+        self.assertLess(wild.iloc[-1], 1.1 * calm.iloc[-1])  # nine sessions on, that is over
+        # What was known on a day does not change with the days after it.
+        self.assertAlmostEqual(wild.iloc[289], calm.iloc[289], places=12)
+        # A day on which the share did not trade is no calm day.
+        self.assertAlmostEqual(usual(*[0.02] * 299, 0.0).iloc[-1], calm.iloc[-1], places=4)
+        # It sizes the plan. The model does not read it.
+        df = fc.forecast_frame(self.frames, self.index)
+        self.assertTrue(df["day_range"].gt(0).all())
+        self.assertNotIn("day_range", fc.FORECAST_FEATURES + fc.HABIT_FEATURES)
+
     def test_habits_rank_how_each_stock_usually_moves(self):
         # S0 opens higher every morning and gives it back by the close; S1 does the opposite.
         for name, step in (("S0.NS", 0.01), ("S1.NS", -0.01)):
@@ -371,6 +390,40 @@ class SelectionTests(unittest.TestCase):
         for level in ("Conservative", "Balanced", "Aggressive"):
             listed = dts._select_forecasts(preds, level, horizon=1, publish=publish)
             self.assertEqual(list(listed["ticker"]), ["T0.NS", "T1.NS", "T2.NS"], level)
+
+    def test_the_weak_end_of_the_list_is_left_out_from_its_first_session_on(self):
+        preds = pd.DataFrame({
+            "ticker": ["T0.NS", "T1.NS", "T2.NS"], "sector": ["A", "B", "C"],
+            "p_beat": [0.40, 0.41, 0.41], "rank_score": [0.34, 0.40, 0.4021], "q10": [-0.02] * 3, "q90": [0.02] * 3,
+        })
+        publish = {"max_per_day": 3, "sector_cap": 2, "sell": {**self.rule(0.46), "score_cut": 0.40, "score_cut_from": "2027-01-04"}}
+
+        def listed(session):
+            with unittest.mock.patch.object(dts, "_tracked_sessions", return_value=[]), \
+                 unittest.mock.patch.object(dts, "_recent_record", return_value={"passes": True}):
+                return list(dts._select_forecasts(preds, "Balanced", 1, dts._effective_publish(publish, 1, session))["ticker"])
+
+        self.assertEqual(listed("2027-01-04"), ["T0.NS", "T1.NS"])
+        self.assertEqual(listed(None), ["T0.NS", "T1.NS"])
+        # The list of 1 January had been mailed by then: it keeps its third call.
+        self.assertEqual(listed("2027-01-01"), ["T0.NS", "T1.NS", "T2.NS"])
+        # A day whose calls are all too weak has none, and says so.
+        self.assertTrue(dts._select_forecasts(preds.assign(rank_score=0.41), "Balanced", 1, publish).empty)
+        self.assertIn("No sell call is strong enough today", dts._side_notes(publish, 1, [])["sell"])
+        # A rule without the cut works as before, whatever its first session says.
+        publish["sell"].pop("score_cut")
+        self.assertEqual(listed("2027-01-01"), ["T0.NS", "T1.NS", "T2.NS"])
+
+    def test_the_model_file_holds_a_whole_plan(self):
+        # The live rule: every number the plan, the mail and the record page need.
+        sell = fc.load_artifact(1)["publish"]["sell"]
+        self.assertEqual((sell["score_cut"], sell["score_cut_from"]), (0.40, "2027-01-04"))
+        plan = sell["plan"]
+        self.assertLess(plan["skip_range"], plan["target_range"])  # or a target could stand above the lowest selling price
+        self.assertEqual((plan["skip_range"], plan["stop_range"], plan["target_range"], plan["target_share"]), (0.3, 0.7, 0.5, 0.5))
+        for key in ("calls", "first_day", "last_day", "moved_rate", "target_rate", "stop_rate", "avg_after_cost", "usual_close", "cost"):
+            self.assertIsNotNone(plan.get(key), key)
+        self.assertIsNotNone(dts._plan_note({"publish": {**fc.load_artifact(1)["publish"], "sell": {**sell, "recent": None}}}))
 
     def test_the_daily_cap_applies_to_each_side(self):
         preds = pd.DataFrame({

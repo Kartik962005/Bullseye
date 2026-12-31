@@ -526,7 +526,8 @@ def call_on(question: str, symbol: str, name: str) -> Said | None:
     sell, forecast = mine.get("direction") == "SELL", _forecast(mine)
     plan, seen = forecast.get("plan") or {}, [str(reason) for reason in forecast.get("context") or []]
     target_at, stop_at, limit = (money(order_price(float(plan[key]))) if plan.get(key) else None for key in ("target_price", "stop_price", "skip_below" if sell else "skip_above"))
-    levels = f" The target is {target_at} and the stop-loss {stop_at}." if plan_only and plan.get("target_price") and plan.get("stop_price") else ""
+    halves = float(plan.get("target_share") or 1) < 1
+    levels = f" The target{' for half of the shares' if halves else ''} is {target_at} and the stop-loss {stop_at}." if plan_only and plan.get("target_price") and plan.get("stop_price") else ""
     said = [
         f"Bullseye {'had' if over else 'has'} a {'sell' if sell else 'buy'} call on {name} for {_day(target)}."
         + (levels or f" The model {'gave' if over else 'gives'} it a {_chance(mine):.0f}% chance of {'trailing' if sell else 'beating'} the market that day.")
@@ -535,10 +536,16 @@ def call_on(question: str, symbol: str, name: str) -> Said | None:
         evening = f"on {long_day(run['run_date'])}" if run.get("run_date") else "the evening before"
         said.append(f"What stood out in its prices {evening}: {'; '.join(_small_start(reason) for reason in seen)}. The model weighs many such numbers together, so none of them alone is the reason.")
     if plan.get("target_price") and plan.get("stop_price") and not over:
-        first, last, skip = ("sell", "buy back", "below") if sell else ("buy", "sell", "above")
+        first, last, skip, worse, better = ("sell", "buy back", "below", "above", "below") if sell else ("buy", "sell", "above", "below", "above")
+        out = f"{last.capitalize()} half at {target_at} if it gets there and the rest at the close" if halves else f"{last.capitalize()} at {target_at} or at the close"
         said.append(
-            f"The plan: {first} at the 9:15 open{f', unless it opens {skip} {limit}' if limit else ''}. {last.capitalize()} at {target_at} or at the close, "
-            f"and get out at {stop_at} if it {'rises' if sell else 'falls'} instead."
+            f"The plan: {first} at the 9:15 open{f', unless it opens {skip} {limit}' if limit else ''}. {out}, and get out at {stop_at} if it {'rises' if sell else 'falls'} instead."
+            + (
+                f" Those two prices are for an opening at the last close. From another price, set the stop {float(plan['stop_pct']) * 100:.1f}% {worse} it and the target "
+                f"{float(plan['target_pct']) * 100:.1f}% {better} it. The target is a price to take some profit at, not a forecast."
+                if halves and plan.get("stop_pct") and plan.get("target_pct")
+                else ""
+            )
         )
     said.append("The model is often wrong, and this is research, not advice.")
     return Said("\n\n".join(said), more)
